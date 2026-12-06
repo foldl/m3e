@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+if ! command -v iverilog >/dev/null 2>&1; then
+    echo "ERROR: iverilog is not installed or not on PATH." >&2
+    echo "Install it with: sudo apt-get install iverilog" >&2
+    exit 2
+fi
+if ! command -v vvp >/dev/null 2>&1; then
+    echo "ERROR: vvp is not installed or not on PATH." >&2
+    exit 2
+fi
+
+out_dir="${TMPDIR:-/tmp}/m3e_unit_tests"
+mkdir -p "$out_dir"
+
+run_test() {
+    local top="$1"
+    shift
+    local output="$out_dir/$top.vvp"
+
+    echo "== $top =="
+    iverilog -g2005 -Wall -I rtl -s "$top" -o "$output" "$@"
+    if ! vvp "$output" | tee "$out_dir/$top.log"; then
+        echo "FAIL: $top simulator exited unsuccessfully" >&2
+        exit 1
+    fi
+    if ! grep -q "PASS:" "$out_dir/$top.log"; then
+        echo "FAIL: $top did not report PASS" >&2
+        exit 1
+    fi
+}
+
+run_test tb_m3_regfile \
+    sim/tb_m3_regfile.v rtl/core/m3_regfile.v
+run_test tb_m3_psr \
+    sim/tb_m3_psr.v rtl/core/m3_psr.v
+run_test tb_m3_it_state \
+    sim/tb_m3_it_state.v rtl/core/m3_it_state.v
+run_test tb_m3_address_unit \
+    sim/tb_m3_address_unit.v rtl/core/m3_address_unit.v
+run_test tb_m3_fetch_unit \
+    sim/tb_m3_fetch_unit.v rtl/core/m3_fetch_unit.v
+run_test tb_m3_bus_controller \
+    sim/tb_m3_bus_controller.v rtl/core/m3_bus_controller.v
+run_test tb_m3_decoder \
+    sim/tb_m3_decoder.v rtl/core/m3_decoder.v
+run_test tb_m3_alu \
+    sim/tb_m3_alu.v rtl/core/m3_alu.v
+run_test tb_m3_multiplier \
+    sim/tb_m3_multiplier.v rtl/core/m3_multiplier.v
+run_test tb_m3_divider \
+    sim/tb_m3_divider.v rtl/core/m3_divider.v
+run_test tb_m3_nvic \
+    sim/tb_m3_nvic.v rtl/subsystem/m3_nvic.v
+run_test tb_m3_systick \
+    sim/tb_m3_systick.v rtl/subsystem/m3_systick.v
+run_test tb_m3_scb \
+    sim/tb_m3_scb.v rtl/subsystem/m3_scb.v
+run_test tb_m3_exception_arbiter \
+    sim/tb_m3_exception_arbiter.v rtl/subsystem/m3_exception_arbiter.v
+run_test tb_m3_scs \
+    sim/tb_m3_scs.v rtl/subsystem/m3_scs.v \
+    rtl/subsystem/m3_nvic.v rtl/subsystem/m3_systick.v
+
+echo
+echo "PASS: all available M3E unit tests"
+

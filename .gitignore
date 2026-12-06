@@ -1,0 +1,5 @@
+sim/out/
+runtime/
+*.o
+*.bin
+*.deb

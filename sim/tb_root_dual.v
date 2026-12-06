@@ -1,0 +1,142 @@
+`timescale 1ns/1ps
+
+module tb_root_dual;
+    reg clk;
+    reg reset_n;
+    reg [15:0] irq;
+    reg event_in;
+    wire        instr_req;
+    wire [31:0] instr_addr;
+    wire [31:0] instr_rdata;
+    wire        instr_ready;
+    wire        instr_error;
+    wire        data_req;
+    wire        data_we;
+    wire [31:0] data_addr;
+    wire [31:0] data_wdata;
+    wire [3:0]  data_wstrb;
+    wire [31:0] data_rdata;
+    wire        data_ready;
+    wire        data_error;
+    wire sleep;
+    wire lockup;
+    wire fault;
+
+    integer cycle;
+    integer failures;
+
+    cortex_m3_core dut (
+        .clk(clk),
+        .reset_n(reset_n),
+        .instr_req(instr_req),
+        .instr_addr(instr_addr),
+        .instr_rdata(instr_rdata),
+        .instr_ready(instr_ready),
+        .instr_error(instr_error),
+        .data_req(data_req),
+        .data_we(data_we),
+        .data_addr(data_addr),
+        .data_wdata(data_wdata),
+        .data_wstrb(data_wstrb),
+        .data_rdata(data_rdata),
+        .data_ready(data_ready),
+        .data_error(data_error),
+        .irq(irq),
+        .event_in(event_in),
+        .sleep(sleep),
+        .lockup(lockup),
+        .fault(fault)
+    );
+
+    m3_memory_model #(
+        .MEM_BYTES(32'd65536),
+        .INSTR_WAIT_CYCLES(32'd1),
+        .DATA_WAIT_CYCLES(32'd1),
+        .INIT_FILE("tests/dual_transfer.hex")
+    ) memory (
+        .clk(clk),
+        .reset_n(reset_n),
+        .instr_req(instr_req),
+        .instr_addr(instr_addr),
+        .instr_rdata(instr_rdata),
+        .instr_ready(instr_ready),
+        .instr_error(instr_error),
+        .data_req(data_req),
+        .data_we(data_we),
+        .data_addr(data_addr),
+        .data_wdata(data_wdata),
+        .data_wstrb(data_wstrb),
+        .data_rdata(data_rdata),
+        .data_ready(data_ready),
+        .data_error(data_error),
+        .inject_instr_error(1'b0),
+        .inject_data_error(1'b0)
+    );
+
+    always #5 clk = ~clk;
+
+    task check_word;
+        input [31:0] expected;
+        input [31:0] actual;
+        input [255:0] label;
+        begin
+            if (expected !== actual) begin
+                $display("FAIL: %0s expected=%08h actual=%08h",
+                         label, expected, actual);
+                failures = failures + 1;
+            end
+        end
+    endtask
+
+    initial begin
+        clk = 1'b0;
+        reset_n = 1'b0;
+        irq = 16'b0;
+        event_in = 1'b0;
+        cycle = 0;
+        failures = 0;
+        repeat (5) @(posedge clk);
+        reset_n = 1'b1;
+    end
+
+    always @(negedge clk) begin
+        if (reset_n) begin
+            cycle = cycle + 1;
+            if ($test$plusargs("TRACE")) begin
+                if (dut.instruction_accept)
+                    $display("TRACE pc=%08h hw=%04h op=%0d dual=%b rd=%0d rt2=%0d state=%0d",
+                             dut.instruction_pc, dut.instruction_hw1,
+                             dut.dec_op_group, dut.dec_is_dual,
+                             dut.dec_rd, dut.dec_rt2, dut.core_state_q);
+                if (data_req)
+                    $display("TRACE data we=%b addr=%08h wdata=%08h state=%0d",
+                             data_we, data_addr, data_wdata,
+                             dut.core_state_q);
+            end
+            if (cycle == 350) begin
+                check_word(32'h1122_3344, dut.regfile.r2_q,
+                           "LDRD low word");
+                check_word(32'h5566_7788, dut.regfile.r3_q,
+                           "LDRD high word");
+                check_word(32'h1122_3344, dut.regfile.r4_q,
+                           "STRD low word at destination");
+                check_word(32'h5566_7788, dut.regfile.r5_q,
+                           "STRD high word at destination");
+                check_word(32'h0000_0055, dut.regfile.r6_q,
+                           "success marker");
+                if (lockup !== 1'b0 || fault !== 1'b0) begin
+                    $display("FAIL: dual transfer lockup=%b fault=%b",
+                             lockup, fault);
+                    failures = failures + 1;
+                end
+                if (failures == 0)
+                    $display("PASS: LDRD/STRD dual transfer");
+                else
+                    $display("FAIL: dual transfer (%0d failures)",
+                             failures);
+                $finish;
+            end
+        end
+    end
+endmodule
+

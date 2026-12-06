@@ -1,0 +1,2073 @@
+`include "cortex_m3_defs.vh"
+`timescale 1ns/1ps
+
+// Educational ARMv7-M Cortex-M3-compatible integer core.
+//
+// The pipeline deliberately favors readability over ARM's exact cycle timing:
+// Fetch, Decode, and Execute are logical stages, while memory and divide
+// operations use explicit completion cycles. Every memory request obeys the
+// ready/error handshake documented in docs/ARCHITECTURE.md.
+module cortex_m3_core (
+    input  wire        clk,
+    input  wire        reset_n,
+
+    output wire        instr_req,
+    output wire [31:0] instr_addr,
+    input  wire [31:0] instr_rdata,
+    input  wire        instr_ready,
+    input  wire        instr_error,
+
+    output wire        data_req,
+    output wire        data_we,
+    output wire [31:0] data_addr,
+    output wire [31:0] data_wdata,
+    output wire [3:0]  data_wstrb,
+    input  wire [31:0] data_rdata,
+    input  wire        data_ready,
+    input  wire        data_error,
+
+    input  wire [15:0] irq,
+    input  wire        event_in,
+    output wire        sleep,
+    output wire        lockup,
+    output wire        fault
+);
+    // Main instruction-boundary controller.
+    localparam [4:0] CORE_READY       = 5'd0;
+    localparam [4:0] CORE_MEMORY      = 5'd1;
+    localparam [4:0] CORE_MEMORY_WB   = 5'd2;
+    localparam [4:0] CORE_MULTI_SCAN  = 5'd3;
+    localparam [4:0] CORE_MULTI_WAIT  = 5'd4;
+    localparam [4:0] CORE_MULTI_WB    = 5'd5;
+    localparam [4:0] CORE_DIVIDE      = 5'd6;
+    localparam [4:0] CORE_LONG_ACC    = 5'd7;
+    localparam [4:0] CORE_LONG_LOW    = 5'd8;
+    localparam [4:0] CORE_LONG_HIGH   = 5'd9;
+    localparam [4:0] CORE_LOCKUP      = 5'd10;
+    localparam [4:0] CORE_EXC_STACK_START = 5'd11;
+    localparam [4:0] CORE_EXC_STACK_WAIT  = 5'd12;
+    localparam [4:0] CORE_EXC_VECTOR      = 5'd13;
+    localparam [4:0] CORE_EXC_UNSTACK_START = 5'd14;
+    localparam [4:0] CORE_EXC_UNSTACK_WAIT  = 5'd15;
+    localparam [4:0] CORE_DUAL_FIRST  = 5'd16;
+    localparam [4:0] CORE_DUAL_SECOND = 5'd17;
+    localparam [4:0] CORE_DUAL_WB     = 5'd18;
+
+    localparam [1:0] BOOT_SP          = 2'd0;
+    localparam [1:0] BOOT_PC          = 2'd1;
+    localparam [1:0] BOOT_RUN         = 2'd2;
+
+    // ALU operation identifiers are part of m3_alu's public contract.
+    localparam [4:0] ALU_ADD = 5'd0;
+    localparam [4:0] ALU_SUB = 5'd1;
+    localparam [4:0] ALU_ADC = 5'd2;
+    localparam [4:0] ALU_SBC = 5'd3;
+    localparam [4:0] ALU_RSB = 5'd4;
+    localparam [4:0] ALU_AND = 5'd5;
+    localparam [4:0] ALU_ORR = 5'd6;
+    localparam [4:0] ALU_EOR = 5'd7;
+    localparam [4:0] ALU_MOV = 5'd8;
+    localparam [4:0] ALU_MVN = 5'd9;
+    localparam [4:0] ALU_CMP = 5'd10;
+    localparam [4:0] ALU_CMN = 5'd11;
+    localparam [4:0] ALU_TST = 5'd12;
+    localparam [4:0] ALU_BIC = 5'd13;
+    localparam [4:0] ALU_ORN = 5'd14;
+    localparam [4:0] ALU_PASS = 5'd15;
+
+    localparam [3:0] BR_NONE        = 4'd0;
+    localparam [3:0] BR_DIRECT      = 4'd1;
+    localparam [3:0] BR_CONDITIONAL = 4'd2;
+    localparam [3:0] BR_CBZ         = 4'd3;
+    localparam [3:0] BR_CBNZ        = 4'd4;
+    localparam [3:0] BR_REGISTER    = 4'd5;
+    localparam [3:0] BR_TABLE       = 4'd6;
+
+    localparam [7:0] SUB_NONE        = 8'h00;
+    localparam [7:0] SUB_MOV_REG     = 8'h01;
+    localparam [7:0] SUB_MOV_IMM     = 8'h02;
+    localparam [7:0] SUB_MVN         = 8'h03;
+    localparam [7:0] SUB_MOV_SHIFT   = 8'h04;
+    localparam [7:0] SUB_RRX         = 8'h05;
+    localparam [7:0] SUB_SXTB        = 8'h06;
+    localparam [7:0] SUB_SXTH        = 8'h07;
+    localparam [7:0] SUB_UXTB        = 8'h08;
+    localparam [7:0] SUB_UXTH        = 8'h09;
+    localparam [7:0] SUB_REV         = 8'h0A;
+    localparam [7:0] SUB_REV16       = 8'h0B;
+    localparam [7:0] SUB_REVSH       = 8'h0C;
+    localparam [7:0] SUB_RBIT        = 8'h0D;
+    localparam [7:0] SUB_CLZ         = 8'h0E;
+    localparam [7:0] SUB_BFC         = 8'h0F;
+    localparam [7:0] SUB_BFI         = 8'h10;
+    localparam [7:0] SUB_SBFX        = 8'h11;
+    localparam [7:0] SUB_UBFX        = 8'h12;
+    localparam [7:0] SUB_SSAT        = 8'h13;
+    localparam [7:0] SUB_USAT        = 8'h14;
+    localparam [7:0] SUB_MLA         = 8'h15;
+    localparam [7:0] SUB_MLS         = 8'h16;
+    localparam [7:0] SUB_MOVW        = 8'h17;
+    localparam [7:0] SUB_MOVT        = 8'h18;
+    localparam [7:0] SUB_ADR         = 8'h19;
+    localparam [7:0] SUB_PUSH        = 8'h1A;
+    localparam [7:0] SUB_POP         = 8'h1B;
+    localparam [7:0] SUB_LDM         = 8'h1C;
+    localparam [7:0] SUB_STM         = 8'h1D;
+    localparam [7:0] SUB_LDRD        = 8'h1E;
+    localparam [7:0] SUB_STRD        = 8'h1F;
+    localparam [7:0] SUB_TBB         = 8'h20;
+    localparam [7:0] SUB_TBH         = 8'h21;
+    localparam [7:0] SUB_SMULL       = 8'h22;
+    localparam [7:0] SUB_UMULL       = 8'h23;
+    localparam [7:0] SUB_SMLAL       = 8'h24;
+    localparam [7:0] SUB_UMLAL       = 8'h25;
+    localparam [7:0] SUB_CMN         = 8'h26;
+    localparam [7:0] SUB_TEQ         = 8'h27;
+
+    localparam [7:0] SYS_SVC = 8'h01;
+    localparam [7:0] SYS_BKPT = 8'h02;
+    localparam [7:0] SYS_MRS = 8'h03;
+    localparam [7:0] SYS_MSR = 8'h04;
+    localparam [7:0] SYS_CPS = 8'h05;
+    localparam [7:0] SYS_NOP = 8'h06;
+    localparam [7:0] SYS_YIELD = 8'h07;
+    localparam [7:0] SYS_WFE = 8'h08;
+    localparam [7:0] SYS_WFI = 8'h09;
+    localparam [7:0] SYS_SEV = 8'h0A;
+    localparam [7:0] SYS_DSB = 8'h0B;
+    localparam [7:0] SYS_DMB = 8'h0C;
+    localparam [7:0] SYS_ISB = 8'h0D;
+    localparam [7:0] SYS_CLREX = 8'h0E;
+    localparam [7:0] SYS_UDF = 8'h0F;
+
+    localparam [1:0] ADDR_INCREMENT_AFTER  = 2'd0;
+    localparam [1:0] ADDR_DECREMENT_BEFORE = 2'd1;
+
+    reg [4:0]  core_state_q;
+    reg [1:0]  boot_phase_q;
+    reg [31:0] architectural_pc_q;
+    reg [31:0] reset_vector_q;
+    reg [8:0]  exception_number_q;
+    reg [8:0]  exception_priority_q;
+    reg [3:0]  exception_frame_index_q;
+    reg [31:0] exception_frame_pointer_q;
+    reg [31:0] exception_return_pc_q;
+    reg [31:0] exception_saved_xpsr_q;
+    reg [31:0] exception_return_value_q;
+    reg [31:0] exception_restore_pc_q;
+    reg [31:0] exception_restore_xpsr_q;
+    reg        exception_return_to_handler_q;
+    reg        exception_return_to_psp_q;
+    reg        exception_return_aligned_q;
+    reg [31:0] fault_return_pc_q;
+
+    reg        exception_select_valid;
+    reg [8:0]  exception_select_number;
+    reg [8:0]  exception_select_priority;
+    reg [8:0]  current_execution_priority;
+    integer    exception_scan_index;
+
+    function [8:0] exception_priority_of;
+        input [8:0] exception_number;
+        reg [7:0] raw_priority;
+        begin
+            case (exception_number)
+                9'd2:     raw_priority = 8'd0;  // NMI
+                9'd3:     raw_priority = 8'd1;  // HardFault
+                9'd11:    raw_priority = scs_shpr2[31:24];
+                9'd14:    raw_priority = scs_shpr3[23:16];
+                9'd15:    raw_priority = scs_shpr3[31:24];
+                default:  raw_priority = (exception_number >= 9'd16)
+                                       ? scs_irq_priorities[
+                                           ((exception_number - 9'd16) * 8)
+                                           +: 8]
+                                       : 8'hFF;
+            endcase
+
+            // Fixed-priority NMI/HardFault are above every configurable
+            // priority, including software priority zero.
+            if (exception_number <= 9'd3)
+                exception_priority_of = raw_priority;
+            else if (raw_priority < 8'd2)
+                exception_priority_of = 9'd2;
+            else
+                exception_priority_of = {1'b0, raw_priority};
+        end
+    endfunction
+
+    always @* begin
+        current_execution_priority = (current_exception == 9'b0)
+                                   ? 9'd256
+                                   : exception_priority_of(current_exception);
+    end
+
+    // Choose the highest-priority eligible pending exception at an
+    // instruction boundary. Lower numeric priorities win.
+    always @* begin
+        exception_select_valid = 1'b0;
+        exception_select_number = 9'b0;
+        exception_select_priority = 9'd256;
+
+        if (scs_nmi_pending) begin
+            exception_select_number = 9'd2;
+            exception_select_priority = 9'd0;
+        end else if (scs_hardfault_pending && !faultmask_q[0]) begin
+            exception_select_number = 9'd3;
+            exception_select_priority = 9'd1;
+        end else if (!faultmask_q[0] && !primask_q[0]) begin
+            for (exception_scan_index = 0;
+                 exception_scan_index < 16;
+                 exception_scan_index = exception_scan_index + 1) begin
+                if (scs_enabled_irq[exception_scan_index] &&
+                    scs_pending_irq[exception_scan_index] &&
+                    !scs_active_irq[exception_scan_index] &&
+                    exception_priority_of(9'd16 + exception_scan_index) <
+                    exception_select_priority &&
+                    ((basepri_q[7:0] == 8'b0) ||
+                     (exception_priority_of(9'd16 +
+                                            exception_scan_index) >=
+                      9'd2) &&
+                     (exception_priority_of(9'd16 +
+                                            exception_scan_index) <
+                      {1'b0, basepri_q[7:0]}))) begin
+                    exception_select_number = 9'd16 + exception_scan_index;
+                    exception_select_priority =
+                        exception_priority_of(exception_select_number);
+                end
+            end
+
+            if (scs_svcall_pending &&
+                exception_priority_of(9'd11) <= exception_select_priority &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_priority_of(9'd11) <
+                  {1'b0, basepri_q[7:0]}))) begin
+                exception_select_number = 9'd11;
+                exception_select_priority = exception_priority_of(9'd11);
+            end
+            if (scs_systick_pending &&
+                exception_priority_of(9'd15) <= exception_select_priority &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_priority_of(9'd15) <
+                  {1'b0, basepri_q[7:0]}))) begin
+                exception_select_number = 9'd15;
+                exception_select_priority = exception_priority_of(9'd15);
+            end
+            if (scs_pendsv_pending &&
+                exception_priority_of(9'd14) <= exception_select_priority &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_priority_of(9'd14) <
+                  {1'b0, basepri_q[7:0]}))) begin
+                exception_select_number = 9'd14;
+                exception_select_priority = exception_priority_of(9'd14);
+            end
+        end
+
+        if ((exception_select_number != 9'b0) &&
+            (exception_select_priority < current_execution_priority))
+            exception_select_valid = 1'b1;
+    end
+
+    // Fetch unit interface.
+    wire        fetch_instr_req;
+    wire [31:0] fetch_instr_addr;
+    wire        fetch_redirect_valid;
+    wire [31:0] fetch_redirect_addr;
+    wire        instruction_accept;
+    wire        instruction_valid;
+    wire [31:0] instruction_pc;
+    wire [15:0] instruction_hw1;
+    wire [15:0] instruction_hw2;
+    wire        instruction_is_32bit;
+    wire        fetch_error;
+
+    // Decoder interface.
+    wire [1:0]  dec_len;
+    wire        dec_is_32bit;
+    wire [5:0]  dec_op_group;
+    wire [7:0]  dec_sub_op;
+    wire        dec_illegal;
+    wire        dec_unpredictable;
+    wire        dec_unsupported;
+    wire [3:0]  dec_rd;
+    wire [3:0]  dec_rn;
+    wire [3:0]  dec_rm;
+    wire [3:0]  dec_rs;
+    wire [3:0]  dec_ra;
+    wire [3:0]  dec_rt2;
+    wire [15:0] dec_reglist;
+    wire [31:0] dec_imm32;
+    wire        dec_imm_valid;
+    wire        dec_add_offset;
+    wire [1:0]  dec_shift_type;
+    wire [5:0]  dec_shift_amount;
+    wire        dec_shift_by_reg;
+    wire        dec_setflags;
+    wire        dec_invert_a;
+    wire        dec_invert_b;
+    wire        dec_reg_write;
+    wire        dec_offset_is_register;
+    wire [3:0]  dec_condition;
+    wire        dec_condition_valid;
+    wire [2:0]  dec_branch_kind;
+    wire        dec_branch_link;
+    wire        dec_branch_exchange;
+    wire        dec_branch_table_halfword;
+    wire        dec_is_load;
+    wire        dec_is_store;
+    wire        dec_is_multiple;
+    wire        dec_is_dual;
+    wire        dec_is_exclusive;
+    wire        dec_mem_unprivileged;
+    wire        dec_mem_signed;
+    wire [1:0]  dec_mem_size;
+    wire [1:0]  dec_address_mode;
+    wire        dec_pre_index;
+    wire        dec_post_index;
+    wire        dec_writeback;
+    wire        dec_literal_base;
+    wire [7:0]  dec_system_operation;
+    wire [7:0]  dec_special_register;
+    wire [3:0]  dec_barrier_option;
+    wire [3:0]  dec_it_mask;
+    wire [3:0]  dec_it_first_condition;
+    wire [4:0]  dec_bitfield_lsb;
+    wire [4:0]  dec_bitfield_width;
+    wire        dec_multiply_signed;
+    wire        dec_multiply_accumulate;
+    wire        dec_saturate_unsigned;
+    wire        dec_result_is_64bit;
+
+    m3_fetch_unit fetch_unit (
+        .clk(clk),
+        .reset_n(reset_n),
+        .instr_req(fetch_instr_req),
+        .instr_addr(fetch_instr_addr),
+        .instr_rdata(instr_rdata),
+        .instr_ready(instr_ready),
+        .instr_error(instr_error),
+        .redirect_valid(fetch_redirect_valid),
+        .redirect_addr(fetch_redirect_addr),
+        .instruction_accept(instruction_accept),
+        .instruction_valid(instruction_valid),
+        .instruction_pc(instruction_pc),
+        .instruction_hw1(instruction_hw1),
+        .instruction_hw2(instruction_hw2),
+        .instruction_is_32bit(instruction_is_32bit),
+        .fetch_error(fetch_error)
+    );
+
+    m3_decoder decoder (
+        .instr_hw1(instruction_hw1),
+        .instr_hw2(instruction_hw2),
+        .instr_len(dec_len),
+        .is_32bit(dec_is_32bit),
+        .op_group(dec_op_group),
+        .sub_op(dec_sub_op),
+        .illegal(dec_illegal),
+        .unpredictable(dec_unpredictable),
+        .unsupported(dec_unsupported),
+        .rd(dec_rd),
+        .rn(dec_rn),
+        .rm(dec_rm),
+        .rs(dec_rs),
+        .ra(dec_ra),
+        .rt2(dec_rt2),
+        .reglist(dec_reglist),
+        .imm32(dec_imm32),
+        .imm_valid(dec_imm_valid),
+        .add_offset(dec_add_offset),
+        .shift_type(dec_shift_type),
+        .shift_amount(dec_shift_amount),
+        .shift_by_reg(dec_shift_by_reg),
+        .setflags(dec_setflags),
+        .invert_operand_a(dec_invert_a),
+        .invert_operand_b(dec_invert_b),
+        .reg_write(dec_reg_write),
+        .offset_is_register(dec_offset_is_register),
+        .condition(dec_condition),
+        .condition_valid(dec_condition_valid),
+        .branch_kind(dec_branch_kind),
+        .branch_link(dec_branch_link),
+        .branch_exchange(dec_branch_exchange),
+        .branch_table_halfword(dec_branch_table_halfword),
+        .is_load(dec_is_load),
+        .is_store(dec_is_store),
+        .is_multiple(dec_is_multiple),
+        .is_dual(dec_is_dual),
+        .is_exclusive(dec_is_exclusive),
+        .mem_unprivileged(dec_mem_unprivileged),
+        .mem_signed(dec_mem_signed),
+        .mem_size(dec_mem_size),
+        .address_mode(dec_address_mode),
+        .pre_index(dec_pre_index),
+        .post_index(dec_post_index),
+        .writeback(dec_writeback),
+        .literal_base(dec_literal_base),
+        .system_operation(dec_system_operation),
+        .special_register(dec_special_register),
+        .barrier_option(dec_barrier_option),
+        .it_mask(dec_it_mask),
+        .it_first_condition(dec_it_first_condition),
+        .bitfield_lsb(dec_bitfield_lsb),
+        .bitfield_width(dec_bitfield_width),
+        .multiply_signed(dec_multiply_signed),
+        .multiply_accumulate(dec_multiply_accumulate),
+        .saturate_unsigned(dec_saturate_unsigned),
+        .result_is_64bit(dec_result_is_64bit)
+    );
+
+    reg [31:0] primask_q;
+    reg [31:0] faultmask_q;
+    reg [31:0] basepri_q;
+    reg [7:0]  control_q;
+    reg        event_q;
+    reg        sleep_q;
+    reg        fault_q;
+    reg        lockup_q;
+
+    wire flag_n;
+    wire flag_z;
+    wire flag_c;
+    wire flag_v;
+    wire flag_q;
+    wire [8:0] current_exception;
+    wire [7:0] it_state;
+    wire       thumb_state;
+    wire [31:0] xpsr_value;
+
+    wire it_condition_passed;
+    wire in_it_block;
+    wire last_in_it_block;
+    wire [7:0] next_it_state;
+    wire [3:0] it_current_condition;
+
+    wire psr_alu_flags_write;
+    wire [4:0] alu_flags_nzcvq;
+    wire psr_msr_apsr_write;
+    wire [31:0] psr_msr_apsr_value;
+    wire psr_it_write;
+    wire [7:0] psr_it_value;
+    wire psr_it_clear;
+    wire psr_exception_entry;
+    wire [8:0] psr_exception_number;
+    wire psr_exception_return;
+    wire [31:0] psr_returned_xpsr;
+    wire psr_thumb_clear;
+
+    m3_it_state it_helper (
+        .it_state(it_state),
+        .flag_n(flag_n),
+        .flag_z(flag_z),
+        .flag_c(flag_c),
+        .flag_v(flag_v),
+        .current_condition(it_current_condition),
+        .in_it_block(in_it_block),
+        .last_in_it_block(last_in_it_block),
+        .condition_passed(it_condition_passed),
+        .next_it_state(next_it_state)
+    );
+
+    m3_psr psr (
+        .clk(clk),
+        .reset_n(reset_n),
+        .alu_flags_write(psr_alu_flags_write),
+        .alu_flags_nzcvq(alu_flags_nzcvq),
+        .msr_apsr_write(psr_msr_apsr_write),
+        .msr_apsr_value(psr_msr_apsr_value),
+        .it_write(psr_it_write),
+        .it_value(psr_it_value),
+        .it_clear(psr_it_clear),
+        .exception_entry(psr_exception_entry),
+        .exception_number(psr_exception_number),
+        .exception_thumb_state(bus_read_data[0]),
+        .exception_return(psr_exception_return),
+        .returned_xpsr(psr_returned_xpsr),
+        .thumb_clear(psr_thumb_clear),
+        .flag_n(flag_n),
+        .flag_z(flag_z),
+        .flag_c(flag_c),
+        .flag_v(flag_v),
+        .flag_q(flag_q),
+        .current_exception(current_exception),
+        .it_state(it_state),
+        .thumb_state(thumb_state),
+        .xpsr_value(xpsr_value)
+    );
+
+    // System Control Space and interrupt primitives.
+    wire        scs_write_enable;
+    wire [11:0] scs_offset;
+    wire [31:0] scs_write_data;
+    wire [3:0]  scs_write_strobes;
+    wire [31:0] scs_read_data;
+    wire [31:0] scs_vtor;
+    wire [31:0] scs_shpr1;
+    wire [31:0] scs_shpr2;
+    wire [31:0] scs_shpr3;
+    wire [31:0] scs_ccr;
+    wire        scs_nmi_pending;
+    wire        scs_hardfault_pending;
+    wire        scs_svcall_pending;
+    wire        scs_pendsv_pending;
+    wire        scs_systick_pending;
+    wire [15:0] scs_enabled_irq;
+    wire [15:0] scs_pending_irq;
+    wire [15:0] scs_active_irq;
+    wire [127:0] scs_irq_priorities;
+    wire        scs_sysresetreq;
+    wire        scs_sleeponexit;
+    wire        scs_sleepdeep;
+    wire [23:0] scs_systick_current;
+    wire        scs_exception_enter;
+    wire [8:0]  scs_exception_enter_number;
+    wire        scs_exception_exit;
+    wire [8:0]  scs_exception_exit_number;
+    wire        scs_svcall_set;
+    wire        scs_hardfault_set;
+    wire [31:0] scs_cfsr_set;
+    wire [31:0] scs_hfsr_set;
+
+    m3_scs system_control (
+        .clk(clk),
+        .reset_n(reset_n),
+        .irq(irq),
+        .write_enable(scs_write_enable),
+        .register_offset(scs_offset),
+        .write_data(scs_write_data),
+        .write_strobes(scs_write_strobes),
+        .read_data(scs_read_data),
+        .current_exception(current_exception),
+        .exception_enter_enable(scs_exception_enter),
+        .exception_enter_number(scs_exception_enter_number),
+        .exception_exit_enable(scs_exception_exit),
+        .exception_exit_number(scs_exception_exit_number),
+        .svcall_set(scs_svcall_set),
+        .hardfault_set(scs_hardfault_set),
+        .cfsr_set(scs_cfsr_set),
+        .hfsr_set(scs_hfsr_set),
+        .vtor(scs_vtor),
+        .shpr1(scs_shpr1),
+        .shpr2(scs_shpr2),
+        .shpr3(scs_shpr3),
+        .ccr(scs_ccr),
+        .nmi_pending(scs_nmi_pending),
+        .hardfault_pending(scs_hardfault_pending),
+        .svcall_pending(scs_svcall_pending),
+        .pendsv_pending(scs_pendsv_pending),
+        .systick_pending(scs_systick_pending),
+        .enabled_irq(scs_enabled_irq),
+        .pending_irq(scs_pending_irq),
+        .active_irq(scs_active_irq),
+        .irq_priority_flat(scs_irq_priorities),
+        .sysresetreq(scs_sysresetreq),
+        .sleeponexit(scs_sleeponexit),
+        .sleepdeep(scs_sleepdeep),
+        .systick_current(scs_systick_current)
+    );
+
+    wire [3:0]  rf_read_a;
+    wire [3:0]  rf_read_b;
+    wire [3:0]  rf_read_c;
+    wire [3:0]  rf_read_d;
+    wire [31:0] rf_data_a;
+    wire [31:0] rf_data_b;
+    wire [31:0] rf_data_c;
+    wire [31:0] rf_data_d;
+    wire [31:0] pc_as_gpr;
+    wire [31:0] active_sp;
+    wire [31:0] sp_main_value;
+    wire [31:0] sp_process_value;
+    wire        rf_write_enable;
+    wire [3:0]  rf_write_addr;
+    wire [31:0] rf_write_data;
+
+    m3_regfile regfile (
+        .clk(clk),
+        .reset_n(reset_n),
+        .read_addr_a(rf_read_a),
+        .read_addr_b(rf_read_b),
+        .read_addr_c(rf_read_c),
+        .read_addr_d(rf_read_d),
+        .read_data_a(rf_data_a),
+        .read_data_b(rf_data_b),
+        .read_data_c(rf_data_c),
+        .read_data_d(rf_data_d),
+        .write_enable(rf_write_enable),
+        .write_addr(rf_write_addr),
+        .write_data(rf_write_data),
+        .use_process_sp(control_q[1] && (current_exception == 9'b0)),
+        .sp_bank_override(1'b0),
+        .sp_bank_override_process(1'b0),
+        .pc_value(pc_as_gpr),
+        .active_sp(active_sp),
+        .sp_main(sp_main_value),
+        .sp_process(sp_process_value)
+    );
+
+    wire        alu_shift_enable;
+    wire [1:0]  alu_shift_type;
+    wire [5:0]  alu_shift_amount;
+    wire        alu_shift_rrx;
+    wire [4:0]  alu_operation;
+    wire [31:0] alu_operand_a;
+    wire [31:0] alu_operand_b;
+    wire        alu_invert_a;
+    wire        alu_invert_b;
+    wire [31:0] alu_result;
+    wire [31:0] alu_shifted_value;
+    wire        alu_shifted_carry;
+
+    m3_alu alu (
+        .operand_a(alu_operand_a),
+        .operand_b(alu_operand_b),
+        .alu_operation(alu_operation),
+        .invert_operand_a(alu_invert_a),
+        .invert_operand_b(alu_invert_b),
+        .carry_in(flag_c),
+        .shift_enable(alu_shift_enable),
+        .shift_type(alu_shift_type),
+        .shift_amount(alu_shift_amount),
+        .shift_rrx(alu_shift_rrx),
+        .current_flags_nzcvq({flag_n, flag_z, flag_c, flag_v, flag_q}),
+        .result(alu_result),
+        .shifted_value(alu_shifted_value),
+        .shifted_carry(alu_shifted_carry),
+        .flags_nzcvq(alu_flags_nzcvq)
+    );
+
+    wire [63:0] multiplier_result;
+    wire [31:0] multiplier_result_low;
+    wire [31:0] multiplier_result_high;
+
+    m3_multiplier multiplier (
+        .operand_a(rf_data_a),
+        .operand_b(rf_data_b),
+        .signed_mode(dec_multiply_signed),
+        .accumulate(|dec_sub_op && dec_multiply_accumulate),
+        .subtract_accumulator(dec_sub_op == SUB_MLS),
+        .accumulator_low(rf_data_c),
+        .accumulator_high(rf_data_d),
+        .product_low(),
+        .product_high(),
+        .product(),
+        .result_low(multiplier_result_low),
+        .result_high(multiplier_result_high),
+        .result(multiplier_result)
+    );
+
+    wire div_start;
+    wire div_busy;
+    wire div_done;
+    wire [31:0] div_quotient;
+
+    m3_divider divider (
+        .clk(clk),
+        .reset_n(reset_n),
+        .start(div_start),
+        .signed_mode(dec_multiply_signed),
+        .numerator(rf_data_a),
+        .denominator(rf_data_b),
+        .busy(div_busy),
+        .done(div_done),
+        .quotient(div_quotient),
+        .remainder(),
+        .divide_by_zero(),
+        .signed_overflow()
+    );
+
+    wire        bus_start;
+    wire [31:0] bus_address;
+    wire        bus_write_enable;
+    wire [31:0] bus_write_data;
+    wire [1:0]  bus_access_size;
+    wire        bus_busy;
+    wire        bus_done;
+    wire        bus_error;
+    wire [31:0] bus_read_data;
+
+    m3_bus_controller data_bus (
+        .clk(clk),
+        .reset_n(reset_n),
+        .start(bus_start),
+        .address(bus_address),
+        .write_enable(bus_write_enable),
+        .write_data(bus_write_data),
+        .access_size(bus_access_size),
+        .busy(bus_busy),
+        .done(bus_done),
+        .error(bus_error),
+        .read_data(bus_read_data),
+        .bus_req(data_req),
+        .bus_we(data_we),
+        .bus_addr(data_addr),
+        .bus_wdata(data_wdata),
+        .bus_wstrb(data_wstrb),
+        .bus_rdata(data_rdata),
+        .bus_ready(data_ready),
+        .bus_error(data_error)
+    );
+
+    function [31:0] reverse_bytes;
+        input [31:0] value;
+        begin
+            reverse_bytes = {value[7:0], value[15:8],
+                             value[23:16], value[31:24]};
+        end
+    endfunction
+
+    function [31:0] reverse_bits;
+        input [31:0] value;
+        integer bit_number;
+        begin
+            for (bit_number = 0; bit_number < 32;
+                 bit_number = bit_number + 1)
+                reverse_bits[31 - bit_number] = value[bit_number];
+        end
+    endfunction
+
+    function [5:0] count_leading_zeros;
+        input [31:0] value;
+        integer bit_number;
+        reg found;
+        begin
+            count_leading_zeros = 6'd32;
+            found = 1'b0;
+            for (bit_number = 31; bit_number >= 0;
+                 bit_number = bit_number - 1) begin
+                if (!found && value[bit_number]) begin
+                    count_leading_zeros = 31 - bit_number;
+                    found = 1'b1;
+                end
+            end
+        end
+    endfunction
+
+    function [4:0] count_register_list;
+        input [15:0] register_list;
+        integer bit_number;
+        begin
+            count_register_list = 5'd0;
+            for (bit_number = 0; bit_number < 16;
+                 bit_number = bit_number + 1)
+                count_register_list =
+                    count_register_list + register_list[bit_number];
+        end
+    endfunction
+
+    function condition_is_true;
+        input [3:0] condition;
+        input n;
+        input z;
+        input c;
+        input v;
+        reg base;
+        begin
+            case (condition[3:1])
+                3'b000: base = z;
+                3'b001: base = c;
+                3'b010: base = n;
+                3'b011: base = v;
+                3'b100: base = c && !z;
+                3'b101: base = (n == v);
+                3'b110: base = (n == v) && !z;
+                default: base = 1'b1;
+            endcase
+            condition_is_true = (condition[0] && condition != 4'b1111)
+                              ? !base
+                              : base;
+        end
+    endfunction
+
+    // Execution state captured when the instruction leaves Decode.
+    reg [5:0]  ex_op_group_q;
+    reg [7:0]  ex_sub_op_q;
+    reg [3:0]  ex_rd_q;
+    reg [3:0]  ex_rn_q;
+    reg [3:0]  ex_rm_q;
+    reg [3:0]  ex_rt2_q;
+    reg [31:0] ex_imm_q;
+    reg [31:0] ex_pc_q;
+    reg        ex_is_32bit_q;
+    reg        ex_setflags_q;
+    reg        ex_mem_signed_q;
+    reg [1:0]  ex_mem_size_q;
+    reg        ex_writeback_q;
+    reg        ex_pre_index_q;
+    reg        ex_post_index_q;
+    reg        ex_is_exclusive_q;
+    reg [1:0]  ex_address_mode_q;
+    reg [31:0] mem_address_q;
+    reg [31:0] mem_wb_value_q;
+    reg [31:0] mem_load_word_q;
+    reg        mem_is_load_q;
+    reg        mem_branch_table_q;
+    reg        mem_tbh_q;
+
+    reg [15:0] multi_reglist_q;
+    reg [4:0]  multi_index_q;
+    reg [3:0]  multi_base_q;
+    reg [4:0]  multi_count_q;
+    reg [31:0] multi_address_q;
+    reg [31:0] multi_start_address_q;
+    reg [31:0] multi_original_base_q;
+    reg [1:0]  multi_address_mode_q;
+    reg        multi_is_load_q;
+    reg        multi_writeback_q;
+    reg [31:0] multi_pc_value_q;
+    reg        multi_pc_load_q;
+
+    reg [31:0] dual_address_q;
+    reg [31:0] dual_wb_value_q;
+    reg [3:0]  dual_base_q;
+    reg [3:0]  dual_rd_q;
+    reg [3:0]  dual_rt2_q;
+    reg        dual_is_load_q;
+    reg        dual_writeback_q;
+
+    reg [31:0] long_product_q;
+    reg [31:0] long_result_low_q;
+    reg [31:0] long_result_high_q;
+    reg [3:0]  long_rd_lo_q;
+    reg [3:0]  long_rd_hi_q;
+    reg        long_accumulate_q;
+
+    // ---------------------------------------------------------------------
+    // Fetch/decode operand selection.
+    // ---------------------------------------------------------------------
+    wire scalar_shift_operation =
+        (dec_op_group == `M3_OP_LSL) || (dec_op_group == `M3_OP_LSR) ||
+        (dec_op_group == `M3_OP_ASR) || (dec_op_group == `M3_OP_ROR);
+    wire is_it_instruction =
+        (dec_system_operation == SYS_NOP) && (dec_it_mask != 4'b0000);
+    wire is_register_branch =
+        (dec_branch_kind == BR_REGISTER);
+    wire is_load_or_store =
+        dec_is_load || dec_is_store || dec_is_dual;
+    wire is_div_instruction = (dec_op_group == `M3_OP_DIV);
+    wire is_mul_instruction = (dec_op_group == `M3_OP_MUL);
+    wire is_multi_instruction = dec_is_multiple;
+
+    assign pc_as_gpr = instruction_pc + 32'd4;
+
+    // The third read port supplies the accumulator or a multiple-transfer
+    // source register. Scalar shifts use Rm as the count register and Rdn as
+    // the value, so no special redirect of read port A is required.
+    assign rf_read_a =
+        (core_state_q == CORE_EXC_STACK_START ||
+         core_state_q == CORE_EXC_STACK_WAIT)
+        ? exception_frame_register(exception_frame_index_q)
+        : dec_rn;
+    assign rf_read_b = dec_rm;
+    assign rf_read_c = (core_state_q == CORE_MULTI_SCAN ||
+                        core_state_q == CORE_MULTI_WAIT)
+                     ? multi_index_q[3:0]
+                     : (core_state_q == CORE_DUAL_FIRST)
+                       ? dual_rd_q
+                     : (core_state_q == CORE_DUAL_SECOND)
+                       ? dual_rt2_q
+                     : (dec_is_exclusive && dec_is_store)
+                       ? dec_rt2
+                       : (is_mul_instruction && dec_result_is_64bit &&
+                          dec_multiply_accumulate)
+                         ? dec_rd
+                         : is_load_or_store ? dec_rd : dec_ra;
+    assign rf_read_d = dec_rt2;
+
+    wire [31:0] address_base_raw =
+        (dec_literal_base || (dec_rn == 4'hF))
+        ? {pc_as_gpr[31:2], 2'b00}
+        : rf_data_a;
+    wire [31:0] register_offset_value;
+    // Some indexed encodings put a signed displacement in imm32 and clear
+    // add_offset, while simple forms keep a positive magnitude. Normalize to
+    // a magnitude plus direction before entering the address generator.
+    wire [31:0] memory_immediate_magnitude =
+        dec_imm32[31] ? (~dec_imm32 + 32'd1) : dec_imm32;
+    wire [31:0] memory_offset =
+        dec_offset_is_register ? register_offset_value
+                               : memory_immediate_magnitude;
+    wire memory_add_offset =
+        dec_offset_is_register ? 1'b1
+                               : (dec_add_offset && !dec_imm32[31]);
+
+    wire [31:0] memory_effective_address_comb;
+    wire [31:0] memory_writeback_value_comb;
+
+    m3_address_unit memory_address_unit (
+        .base(address_base_raw),
+        .offset(memory_offset),
+        .add_offset(memory_add_offset),
+        .pre_index(dec_pre_index),
+        .writeback(dec_writeback),
+        .access_size(dec_mem_size),
+        .effective_address(memory_effective_address_comb),
+        .base_writeback(memory_writeback_value_comb),
+        .alignment_fault(),
+        .byte_lane_offset()
+    );
+
+    // Private Peripheral Bus accesses are handled internally by the SCS while
+    // ordinary data addresses continue to the external data port.
+    wire is_ppb_address =
+        (memory_effective_address_comb[31:16] == 16'hE000);
+    wire scalar_ppb_access =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        (dec_is_load || dec_is_store) &&
+        !dec_is_multiple && !dec_is_dual && is_ppb_address &&
+        !exception_select_valid && !exception_return_request;
+    assign scs_offset = memory_effective_address_comb[11:0];
+    assign scs_write_enable =
+        scalar_ppb_access && dec_is_store && condition_passed;
+    assign scs_write_data = rf_data_c;
+    assign scs_write_strobes =
+        (dec_mem_size == `M3_SIZE_BYTE)
+        ? (4'b0001 << memory_effective_address_comb[1:0])
+        : (dec_mem_size == `M3_SIZE_HALF)
+          ? (memory_effective_address_comb[1] ? 4'b1100 : 4'b0011)
+          : 4'b1111;
+
+    function [3:0] exception_frame_register;
+        input [3:0] frame_index;
+        begin
+            case (frame_index)
+                4'd0: exception_frame_register = 4'd0;
+                4'd1: exception_frame_register = 4'd1;
+                4'd2: exception_frame_register = 4'd2;
+                4'd3: exception_frame_register = 4'd3;
+                4'd4: exception_frame_register = 4'd12;
+                4'd5: exception_frame_register = 4'd14;
+                default: exception_frame_register = 4'd0;
+            endcase
+        end
+    endfunction
+
+    wire [31:0] exception_stack_write_data =
+        (exception_frame_index_q == 4'd6) ? exception_return_pc_q :
+        (exception_frame_index_q == 4'd7) ? exception_saved_xpsr_q :
+                                             rf_data_a;
+    wire [31:0] exception_stack_address =
+        exception_frame_pointer_q + {26'b0, exception_frame_index_q, 2'b00};
+
+    wire it_instruction_condition_passed =
+        condition_is_true(it_current_condition,
+                          flag_n, flag_z, flag_c, flag_v);
+
+    wire condition_passed =
+        (dec_branch_kind == BR_CONDITIONAL)
+        ? condition_is_true(dec_condition, flag_n, flag_z, flag_c, flag_v)
+        : (dec_branch_kind == BR_CBZ)
+          ? (rf_data_a == 32'b0)
+          : (dec_branch_kind == BR_CBNZ)
+            ? (rf_data_a != 32'b0)
+            : in_it_block ? it_instruction_condition_passed : 1'b1;
+
+    wire [31:0] next_instruction_pc =
+        instruction_pc + (instruction_is_32bit ? 32'd4 : 32'd2);
+    wire [31:0] direct_branch_target = pc_as_gpr + dec_imm32;
+    wire [31:0] register_branch_target = rf_data_b;
+    wire [31:0] branch_target = is_register_branch
+                              ? register_branch_target
+                              : direct_branch_target;
+    wire branch_redirect =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        (dec_branch_kind != BR_NONE) && condition_passed &&
+        (dec_branch_kind != BR_TABLE) &&
+        !exception_select_valid;
+    wire exception_return_request =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        (current_exception != 9'b0) &&
+        (dec_branch_kind == BR_REGISTER) && branch_redirect &&
+        (branch_target[31:28] == 4'hF);
+    wire exception_return_valid =
+        (branch_target[31:4] == 28'hFFFF_FFF) &&
+        ((branch_target[3:0] == 4'h1) ||
+         (branch_target[3:0] == 4'h9) ||
+         (branch_target[3:0] == 4'hD));
+
+    // ---------------------------------------------------------------------
+    // Scalar ALU input mapping.
+    // ---------------------------------------------------------------------
+    reg [31:0] alu_a_comb;
+    reg [31:0] alu_b_comb;
+    reg [4:0]  alu_op_comb;
+    reg [5:0]  alu_shift_comb;
+    reg [1:0]  alu_shift_type_comb;
+    reg        alu_shift_enable_comb;
+    reg        alu_shift_rrx_comb;
+    reg        alu_invert_a_comb;
+    reg        alu_invert_b_comb;
+
+    assign alu_operand_a = alu_a_comb;
+    assign alu_operand_b = alu_b_comb;
+    assign alu_operation = alu_op_comb;
+    assign alu_shift_amount = alu_shift_comb;
+    assign alu_shift_type = alu_shift_type_comb;
+    assign alu_shift_enable = alu_shift_enable_comb;
+    assign alu_shift_rrx = alu_shift_rrx_comb;
+    assign alu_invert_a = alu_invert_a_comb;
+    assign alu_invert_b = alu_invert_b_comb;
+    assign register_offset_value = alu_shifted_value;
+
+    always @* begin
+        alu_a_comb = rf_data_a;
+        alu_b_comb = (is_load_or_store && dec_offset_is_register)
+                   ? rf_data_b
+                   : dec_imm_valid ? dec_imm32 : rf_data_b;
+        alu_op_comb = ALU_PASS;
+        alu_shift_comb = dec_shift_by_reg ? rf_data_b[5:0]
+                                          : dec_shift_amount;
+        alu_shift_type_comb = dec_shift_type;
+        alu_shift_enable_comb = (dec_shift_amount != 6'd0) ||
+                                dec_shift_by_reg ||
+                                (dec_sub_op == SUB_RRX);
+        alu_shift_rrx_comb = (dec_sub_op == SUB_RRX);
+        alu_invert_a_comb = dec_invert_a;
+        alu_invert_b_comb = dec_invert_b;
+
+        case (dec_op_group)
+            `M3_OP_ADD:  alu_op_comb = (dec_sub_op == SUB_CMN)
+                                      ? ALU_CMN : ALU_ADD;
+            `M3_OP_SUB:  alu_op_comb = ALU_SUB;
+            `M3_OP_ADC:  alu_op_comb = ALU_ADC;
+            `M3_OP_SBC:  alu_op_comb = ALU_SBC;
+            `M3_OP_RSB:  alu_op_comb = ALU_RSB;
+            `M3_OP_AND:  alu_op_comb = ALU_AND;
+            `M3_OP_ORR:  alu_op_comb = ALU_ORR;
+            `M3_OP_EOR:  alu_op_comb = ALU_EOR;
+            `M3_OP_MOV:  alu_op_comb = (dec_sub_op == SUB_MVN)
+                                      ? ALU_MVN : ALU_MOV;
+            `M3_OP_CMP:  alu_op_comb = ALU_CMP;
+            `M3_OP_TST:  alu_op_comb = ALU_TST;
+            `M3_OP_LSL: begin
+                alu_op_comb = ALU_PASS;
+                alu_a_comb = 32'b0;
+                alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
+                alu_shift_type_comb = 2'd0;
+                if (dec_shift_by_reg && rf_data_b[7:6] != 2'b00)
+                    alu_shift_comb = 6'd63;
+                else if (dec_shift_by_reg)
+                    alu_shift_comb = rf_data_b[5:0];
+            end
+            `M3_OP_LSR: begin
+                alu_op_comb = ALU_PASS;
+                alu_a_comb = 32'b0;
+                alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
+                alu_shift_type_comb = 2'd1;
+                if (dec_shift_by_reg && rf_data_b[7:6] != 2'b00)
+                    alu_shift_comb = 6'd63;
+                else if (dec_shift_by_reg)
+                    alu_shift_comb = rf_data_b[5:0];
+            end
+            `M3_OP_ASR: begin
+                alu_op_comb = ALU_PASS;
+                alu_a_comb = 32'b0;
+                alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
+                alu_shift_type_comb = 2'd2;
+                if (dec_shift_by_reg && rf_data_b[7:6] != 2'b00)
+                    alu_shift_comb = 6'd63;
+                else if (dec_shift_by_reg)
+                    alu_shift_comb = rf_data_b[5:0];
+            end
+            `M3_OP_ROR: begin
+                alu_op_comb = ALU_PASS;
+                alu_a_comb = 32'b0;
+                alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
+                alu_shift_type_comb = 2'd3;
+                if (dec_shift_by_reg) begin
+                    alu_shift_comb = rf_data_b[4:0];
+                    if (alu_shift_comb == 6'd0)
+                        alu_shift_comb = 6'd32;
+                end
+            end
+            default: alu_op_comb = ALU_PASS;
+        endcase
+
+        if (dec_sub_op == SUB_MVN)
+            alu_invert_a_comb = 1'b0;
+
+        // ADR and ADD Rd,PC use PC+4 with bits[1:0] forced to zero. Keep the
+        // unaligned PC only for byte-addressed PC-relative memory literals,
+        // which are aligned separately by address_base_raw.
+        if (!scalar_shift_operation && (dec_rn == 4'hF))
+            alu_a_comb = {pc_as_gpr[31:2], 2'b00};
+        if (!scalar_shift_operation && (dec_rm == 4'hF))
+            alu_b_comb = {pc_as_gpr[31:2], 2'b00};
+    end
+
+    // ---------------------------------------------------------------------
+    // Sub-operation results not covered by the scalar ALU.
+    // ---------------------------------------------------------------------
+    reg [31:0] execute_result_comb;
+    integer bit_index;
+
+    always @* begin
+        execute_result_comb = alu_result;
+        case (dec_sub_op)
+            SUB_SXTB: execute_result_comb = {{24{rf_data_b[7]}},
+                                              rf_data_b[7:0]};
+            SUB_SXTH: execute_result_comb = {{16{rf_data_b[15]}},
+                                              rf_data_b[15:0]};
+            SUB_UXTB: execute_result_comb = {24'b0, rf_data_b[7:0]};
+            SUB_UXTH: execute_result_comb = {16'b0, rf_data_b[15:0]};
+            SUB_REV:  execute_result_comb = reverse_bytes(rf_data_b);
+            SUB_REV16: execute_result_comb =
+                {rf_data_b[23:16], rf_data_b[31:24],
+                 rf_data_b[7:0], rf_data_b[15:8]};
+            SUB_REVSH: execute_result_comb =
+                {{16{rf_data_b[7]}}, rf_data_b[7:0]};
+            SUB_RBIT: execute_result_comb = reverse_bits(rf_data_b);
+            SUB_CLZ:  execute_result_comb =
+                {26'b0, count_leading_zeros(rf_data_b)};
+            SUB_MOVW: execute_result_comb =
+                {16'b0, dec_imm32[15:0]};
+            SUB_MOVT: execute_result_comb =
+                {dec_imm32[15:0], rf_data_a[15:0]};
+            SUB_BFC: begin
+                execute_result_comb = rf_data_a;
+                for (bit_index = 0; bit_index < 32;
+                     bit_index = bit_index + 1)
+                    if ((bit_index >= dec_bitfield_lsb) &&
+                        (bit_index < (dec_bitfield_lsb +
+                                      dec_bitfield_width)))
+                        execute_result_comb[bit_index] = 1'b0;
+            end
+            SUB_BFI: begin
+                execute_result_comb = rf_data_a;
+                for (bit_index = 0; bit_index < 32;
+                     bit_index = bit_index + 1)
+                    if ((bit_index >= dec_bitfield_lsb) &&
+                        (bit_index < (dec_bitfield_lsb +
+                                      dec_bitfield_width)))
+                        execute_result_comb[bit_index] =
+                            rf_data_b[bit_index - dec_bitfield_lsb];
+            end
+            SUB_SBFX: begin
+                for (bit_index = 0; bit_index < 32;
+                     bit_index = bit_index + 1) begin
+                    if (bit_index < dec_bitfield_width)
+                        execute_result_comb[bit_index] =
+                            rf_data_b[dec_bitfield_lsb + bit_index];
+                    else
+                        execute_result_comb[bit_index] =
+                            rf_data_b[dec_bitfield_lsb +
+                                      dec_bitfield_width - 1'b1];
+                end
+            end
+            SUB_UBFX: begin
+                execute_result_comb = 32'b0;
+                for (bit_index = 0; bit_index < 32;
+                     bit_index = bit_index + 1)
+                    if (bit_index < dec_bitfield_width)
+                        execute_result_comb[bit_index] =
+                            rf_data_b[dec_bitfield_lsb + bit_index];
+            end
+            SUB_SSAT, SUB_USAT: begin
+                if (dec_saturate_unsigned) begin
+                    if (rf_data_b > ((32'd1 << dec_bitfield_width) - 1))
+                        execute_result_comb =
+                            (32'd1 << dec_bitfield_width) - 1;
+                    else
+                        execute_result_comb = rf_data_b;
+                end else begin
+                    if ($signed(rf_data_b) >
+                        $signed((32'd1 << (dec_bitfield_width - 1'b1)) - 1))
+                        execute_result_comb =
+                            (32'd1 << (dec_bitfield_width - 1'b1)) - 1;
+                    else if ($signed(rf_data_b) <
+                             -$signed(32'd1 << (dec_bitfield_width - 1'b1)))
+                        execute_result_comb =
+                            -$signed(32'd1 << (dec_bitfield_width - 1'b1));
+                    else
+                        execute_result_comb = rf_data_b;
+                end
+            end
+            default: begin
+                execute_result_comb = alu_result;
+            end
+        endcase
+    end
+
+    // ---------------------------------------------------------------------
+    // Register write selection. One write port is sufficient because cases
+    // that update two registers use explicit completion states.
+    // ---------------------------------------------------------------------
+    reg        rf_write_enable_comb;
+    reg [3:0]  rf_write_addr_comb;
+    reg [31:0] rf_write_data_comb;
+
+    assign rf_write_enable = rf_write_enable_comb;
+    assign rf_write_addr = rf_write_addr_comb;
+    assign rf_write_data = rf_write_data_comb;
+
+    wire scalar_register_write =
+        (core_state_q == CORE_READY) &&
+        instruction_valid && condition_passed &&
+        !exception_select_valid && !exception_return_request &&
+        dec_reg_write && !is_load_or_store &&
+        !is_multi_instruction && !is_div_instruction &&
+        !(is_mul_instruction && dec_result_is_64bit) &&
+        (dec_rd != 4'hF);
+
+    reg [31:0] loaded_value_comb;
+    always @* begin
+        loaded_value_comb = bus_read_data >> (mem_address_q[1:0] * 8);
+        case (ex_mem_size_q)
+            2'd0: begin
+                loaded_value_comb = mem_is_load_q && ex_mem_signed_q
+                                  ? {{24{loaded_value_comb[7]}},
+                                     loaded_value_comb[7:0]}
+                                  : {24'b0, loaded_value_comb[7:0]};
+            end
+            2'd1: begin
+                loaded_value_comb = bus_read_data >>
+                                    (mem_address_q[1] * 16);
+                if (ex_mem_signed_q)
+                    loaded_value_comb = {{16{loaded_value_comb[15]}},
+                                         loaded_value_comb[15:0]};
+                else
+                    loaded_value_comb = {16'b0,
+                                         loaded_value_comb[15:0]};
+            end
+            default: begin
+                loaded_value_comb = bus_read_data >>
+                                    (mem_address_q[1:0] * 8);
+            end
+        endcase
+    end
+
+    wire load_exception_return_candidate =
+        (core_state_q == CORE_MEMORY) && bus_done &&
+        mem_is_load_q && (ex_rd_q == 4'hF) &&
+        (current_exception != 9'b0) &&
+        (loaded_value_comb[31:28] == 4'hF);
+    wire load_exception_return_valid =
+        (loaded_value_comb[31:4] == 28'hFFFF_FFF) &&
+        ((loaded_value_comb[3:0] == 4'h1) ||
+         (loaded_value_comb[3:0] == 4'h9) ||
+         (loaded_value_comb[3:0] == 4'hD));
+
+    always @* begin
+        rf_write_enable_comb = 1'b0;
+        rf_write_addr_comb = dec_rd;
+        rf_write_data_comb = execute_result_comb;
+
+        if ((core_state_q == CORE_READY) && exception_select_valid &&
+            (boot_phase_q == BOOT_RUN)) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = 4'd13;
+            rf_write_data_comb = (active_sp - 32'd32) & 32'hFFFF_FFF8;
+        end else if (exception_unstack_complete) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = 4'd13;
+            rf_write_data_comb =
+                exception_frame_pointer_q + 32'd32 +
+                (bus_read_data[9] ? 32'd4 : 32'd0);
+        end else if ((core_state_q == CORE_EXC_UNSTACK_START) &&
+                     bus_done && (exception_frame_index_q <= 4'd5)) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb =
+                exception_frame_register(exception_frame_index_q);
+            rf_write_data_comb = bus_read_data;
+        end else if (boot_phase_q == BOOT_SP && bus_done) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = 4'd13;
+            rf_write_data_comb = bus_read_data;
+        end else if (exception_vector_complete) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = 4'd14;
+            rf_write_data_comb = exception_return_value_q;
+        end else if ((core_state_q == CORE_READY) && instruction_valid &&
+                     condition_passed && branch_redirect &&
+                     dec_branch_link) begin
+            // BL/BLX writes a Thumb return address to LR.
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = 4'd14;
+            rf_write_data_comb = {next_instruction_pc[31:1], 1'b1};
+        end else if ((core_state_q == CORE_READY) && instruction_valid &&
+                     condition_passed && dec_is_exclusive && dec_is_store &&
+                     !exclusive_monitor_match) begin
+            // A failed STREX reports failure in Rd without touching memory.
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = dec_rd;
+            rf_write_data_comb = 32'd1;
+        end else if ((core_state_q == CORE_READY) && instruction_valid &&
+                     condition_passed && scalar_ppb_access &&
+                     dec_is_load && !dec_is_multiple && !dec_is_dual) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = dec_rd;
+            rf_write_data_comb = scs_read_data;
+        end else if (scalar_register_write) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_data_comb =
+                (dec_op_group == `M3_OP_MUL &&
+                 !(dec_sub_op == SUB_SMULL || dec_sub_op == SUB_UMULL ||
+                   dec_sub_op == SUB_SMLAL || dec_sub_op == SUB_UMLAL))
+                ? multiplier_result_low : execute_result_comb;
+        end else if (core_state_q == CORE_MEMORY && bus_done &&
+                     mem_is_load_q && !mem_branch_table_q) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = ex_rd_q;
+            rf_write_data_comb = loaded_value_comb;
+        end else if (core_state_q == CORE_MEMORY && bus_done &&
+                     ex_is_exclusive_q && !mem_is_load_q) begin
+            // STREX reports success in Rd after the conditional store
+            // completes. The store data came from Rt2, not this status word.
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = ex_rd_q;
+            rf_write_data_comb = 32'd0;
+        end else if (core_state_q == CORE_MEMORY && bus_done &&
+                     !mem_is_load_q && ex_writeback_q) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = ex_rn_q;
+            rf_write_data_comb = mem_wb_value_q;
+        end else if (core_state_q == CORE_MEMORY_WB) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = ex_rn_q;
+            rf_write_data_comb = mem_wb_value_q;
+        end else if (core_state_q == CORE_MULTI_WAIT && bus_done &&
+                     multi_is_load_q && (multi_index_q != 4'hF)) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = multi_index_q;
+            rf_write_data_comb = bus_read_data;
+        end else if (core_state_q == CORE_MULTI_WB &&
+                     multi_writeback_q) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = multi_base_q;
+            rf_write_data_comb =
+                (multi_address_mode_q == ADDR_DECREMENT_BEFORE)
+                ? multi_start_address_q
+                : multi_start_address_q + (multi_count_q * 4);
+        end else if (core_state_q == CORE_DUAL_FIRST && bus_done &&
+                     dual_is_load_q) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = dual_rd_q;
+            rf_write_data_comb = bus_read_data;
+        end else if (core_state_q == CORE_DUAL_SECOND && bus_done &&
+                     dual_is_load_q) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = dual_rt2_q;
+            rf_write_data_comb = bus_read_data;
+        end else if (core_state_q == CORE_DUAL_WB &&
+                     dual_writeback_q) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = dual_base_q;
+            rf_write_data_comb = dual_wb_value_q;
+        end else if (core_state_q == CORE_DIVIDE && div_done) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = ex_rd_q;
+            rf_write_data_comb = div_quotient;
+        end else if (core_state_q == CORE_LONG_LOW) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = long_rd_lo_q;
+            rf_write_data_comb = long_result_low_q;
+        end else if (core_state_q == CORE_LONG_HIGH) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb = long_rd_hi_q;
+            rf_write_data_comb = long_result_high_q;
+        end
+    end
+
+    // ---------------------------------------------------------------------
+    // System register read/write mapping.
+    // ---------------------------------------------------------------------
+    reg [31:0] special_register_read_comb;
+    always @* begin
+        case (dec_special_register)
+            8'd0: special_register_read_comb = xpsr_value;
+            8'd1: special_register_read_comb = xpsr_value & 32'hF800_0000;
+            8'd2: special_register_read_comb =
+                xpsr_value & 32'hF700_0000;
+            8'd3: special_register_read_comb = xpsr_value;
+            8'd5: special_register_read_comb = {23'b0, current_exception};
+            8'd6: special_register_read_comb =
+                xpsr_value & 32'h0700_FC00;
+            8'd7: special_register_read_comb =
+                xpsr_value & 32'h0700_FC00;
+            8'd8: special_register_read_comb = active_sp;
+            8'd9: special_register_read_comb = active_sp;
+            8'd16: special_register_read_comb = primask_q;
+            8'd17, 8'd18: special_register_read_comb = basepri_q;
+            8'd19: special_register_read_comb = faultmask_q;
+            8'd20: special_register_read_comb = {24'b0, control_q};
+            default: special_register_read_comb = 32'b0;
+        endcase
+        if (dec_system_operation == SYS_MRS)
+            execute_result_comb = special_register_read_comb;
+    end
+
+    wire [31:0] msr_source_value = rf_data_a;
+    wire msr_privileged =
+        (current_exception != 9'b0) || !control_q[0];
+    assign psr_msr_apsr_write =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        !exception_select_valid && !exception_return_request &&
+        condition_passed && (dec_system_operation == SYS_MSR) &&
+        msr_privileged &&
+        ((dec_special_register == 8'd0) ||
+         (dec_special_register == 8'd1) ||
+         (dec_special_register == 8'd2) ||
+         (dec_special_register == 8'd3));
+    assign psr_msr_apsr_value = msr_source_value;
+
+    wire it_instruction_executes =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        is_it_instruction;
+    assign psr_it_write =
+        it_instruction_executes ||
+        ((core_state_q == CORE_READY) && instruction_valid &&
+         instruction_accept && in_it_block && !is_it_instruction);
+    assign psr_it_value = it_instruction_executes
+                        ? {dec_it_first_condition, dec_it_mask}
+                        : next_it_state;
+    assign psr_it_clear = 1'b0;
+
+    assign psr_alu_flags_write =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        !exception_select_valid && !exception_return_request &&
+        condition_passed && dec_setflags &&
+        !(is_load_or_store || is_multi_instruction);
+
+    wire exception_vector_complete =
+        (core_state_q == CORE_EXC_VECTOR) && bus_done && !bus_error;
+    wire exception_unstack_complete =
+        (core_state_q == CORE_EXC_UNSTACK_START) && bus_done &&
+        !bus_error && (exception_frame_index_q == 4'd7);
+    assign psr_exception_entry = exception_vector_complete;
+    assign psr_exception_number = exception_number_q;
+    assign psr_exception_return = exception_unstack_complete;
+    assign psr_returned_xpsr = exception_unstack_complete
+                             ? bus_read_data
+                             : exception_restore_xpsr_q;
+    assign psr_thumb_clear = 1'b0;
+
+    assign scs_exception_enter = exception_vector_complete;
+    assign scs_exception_enter_number = exception_number_q;
+    assign scs_exception_exit = exception_unstack_complete;
+    assign scs_exception_exit_number = current_exception;
+    assign scs_svcall_set =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        !exception_select_valid && !exception_return_request &&
+        condition_passed && (dec_system_operation == SYS_SVC);
+    assign scs_hardfault_set =
+        ((core_state_q == CORE_READY) && instruction_valid &&
+         condition_passed &&
+         (dec_illegal || dec_unpredictable || dec_unsupported ||
+          (dec_system_operation == SYS_BKPT) ||
+          (dec_system_operation == SYS_UDF))) ||
+        ((core_state_q == CORE_MEMORY ||
+          core_state_q == CORE_MULTI_WAIT) && bus_error) ||
+        (exception_return_request && !exception_return_valid) ||
+        (load_exception_return_candidate &&
+         !load_exception_return_valid);
+    assign scs_cfsr_set = 32'b0;
+    assign scs_hfsr_set = {30'b0, scs_hardfault_set, 1'b0};
+
+    // ---------------------------------------------------------------------
+    // Control and data-memory request selection.
+    // ---------------------------------------------------------------------
+    wire [31:0] multi_bus_address = multi_address_q;
+    wire [31:0] scalar_bus_address =
+        dec_branch_kind == BR_TABLE
+        ? rf_data_a + (rf_data_b << dec_branch_table_halfword)
+        : memory_effective_address_comb;
+
+    wire scalar_memory_start =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        !exception_select_valid && !exception_return_request &&
+        condition_passed && is_load_or_store &&
+        !dec_is_dual && !dec_is_multiple && !is_ppb_address &&
+        !(dec_is_exclusive && dec_is_store && !exclusive_monitor_match);
+
+    wire multi_memory_start =
+        (core_state_q == CORE_MULTI_SCAN) &&
+        multi_reglist_q[multi_index_q] &&
+        !bus_busy && !bus_done;
+    wire dual_first_request =
+        (core_state_q == CORE_DUAL_FIRST) && !bus_busy && !bus_done;
+    wire dual_second_request =
+        (core_state_q == CORE_DUAL_SECOND) && !bus_busy && !bus_done;
+
+    wire boot_memory_request =
+        (((boot_phase_q == BOOT_SP) || (boot_phase_q == BOOT_PC)) &&
+         !bus_busy && !bus_done);
+    wire exception_stack_request =
+        (core_state_q == CORE_EXC_STACK_START) &&
+        !bus_busy && !bus_done;
+    wire exception_vector_request =
+        (core_state_q == CORE_EXC_VECTOR) &&
+        !bus_busy && !bus_done;
+    wire exception_unstack_request =
+        (core_state_q == CORE_EXC_UNSTACK_START) &&
+        !bus_busy && !bus_done;
+    assign bus_start = boot_memory_request ||
+                       scalar_memory_start || multi_memory_start ||
+                       dual_first_request || dual_second_request ||
+                       exception_stack_request || exception_vector_request ||
+                       exception_unstack_request;
+    assign bus_address = (boot_phase_q == BOOT_SP) ? 32'h0000_0000 :
+                         (boot_phase_q == BOOT_PC) ? 32'h0000_0004 :
+                         (exception_stack_request ||
+                          exception_unstack_request)
+                                            ? exception_stack_address :
+                         dual_first_request ? dual_address_q :
+                         dual_second_request ? (dual_address_q + 32'd4) :
+                         exception_vector_request
+                                            ? (scs_vtor +
+                                               (exception_number_q * 4)) :
+                         multi_memory_start ? multi_bus_address
+                                            : scalar_bus_address;
+    assign bus_write_enable = boot_memory_request ? 1'b0 :
+                              exception_stack_request ? 1'b1 :
+                              exception_vector_request ? 1'b0 :
+                              exception_unstack_request ? 1'b0 :
+                              (dual_first_request ||
+                               dual_second_request) ? !dual_is_load_q :
+                              multi_memory_start
+                            ? !multi_is_load_q
+                            : dec_is_store;
+    assign bus_write_data = boot_memory_request ? 32'b0 :
+                            exception_stack_request
+                          ? exception_stack_write_data :
+                            (dual_first_request ||
+                             dual_second_request)
+                          ? rf_data_c :
+                            multi_memory_start
+                          ? rf_data_c
+                          : rf_data_c;
+    assign bus_access_size = boot_memory_request ? 2'd2 : 
+                             (exception_stack_request ||
+                              exception_vector_request ||
+                              exception_unstack_request ||
+                              dual_first_request ||
+                              dual_second_request) ? 2'd2 :
+                             multi_memory_start ? 2'd2 : dec_mem_size;
+
+    // Exclusive monitor for the single-core educational implementation.
+    reg        exclusive_valid_q;
+    reg [31:0] exclusive_address_q;
+    wire exclusive_monitor_match =
+        exclusive_valid_q && (memory_effective_address_comb ==
+                              exclusive_address_q);
+
+    // Branch-table entries are loaded before forming the final branch target.
+    wire [31:0] table_branch_target = pc_as_gpr +
+        (dec_branch_table_halfword ? (bus_read_data[15:0] << 1)
+                                   : (bus_read_data[7:0] << 1));
+
+    assign fetch_redirect_valid =
+        (boot_phase_q == BOOT_PC && bus_done && bus_read_data[0]) ||
+        exception_vector_complete ||
+        exception_unstack_complete ||
+        ((boot_phase_q == BOOT_RUN) &&
+         (((core_state_q == CORE_READY) && branch_redirect &&
+           !exception_return_request) ||
+          ((core_state_q == CORE_MEMORY) && bus_done &&
+           mem_branch_table_q) ||
+          ((core_state_q == CORE_MULTI_WB) && multi_pc_load_q) ||
+          ((core_state_q == CORE_MEMORY) && bus_done && mem_is_load_q &&
+           (ex_rd_q == 4'hF) && !load_exception_return_candidate)));
+
+    assign fetch_redirect_addr =
+        (boot_phase_q == BOOT_PC) ? {bus_read_data[31:1], 1'b0} :
+        exception_vector_complete ? {bus_read_data[31:1], 1'b0} :
+        exception_unstack_complete ? {exception_restore_pc_q[31:1], 1'b0} :
+        ((core_state_q == CORE_MEMORY) && mem_branch_table_q)
+            ? table_branch_target :
+        ((core_state_q == CORE_MEMORY) && mem_is_load_q &&
+         (ex_rd_q == 4'hF))
+            ? {loaded_value_comb[31:1], 1'b0} :
+        ((core_state_q == CORE_MULTI_WB) && multi_pc_load_q)
+            ? {multi_pc_value_q[31:1], 1'b0} :
+        {branch_target[31:1], 1'b0};
+
+    assign instruction_accept =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        (boot_phase_q == BOOT_RUN) &&
+        !exception_select_valid && !exception_return_request;
+
+    assign instr_req = fetch_instr_req;
+    assign instr_addr = fetch_instr_addr;
+
+    assign sleep = sleep_q;
+    assign lockup = lockup_q;
+    assign fault = fault_q;
+
+    assign div_start =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        !exception_select_valid && !exception_return_request &&
+        condition_passed && is_div_instruction;
+
+    // ---------------------------------------------------------------------
+    // Instruction-boundary controller.
+    // ---------------------------------------------------------------------
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            core_state_q       <= CORE_READY;
+            boot_phase_q       <= BOOT_SP;
+            architectural_pc_q <= 32'b0;
+            reset_vector_q     <= 32'b0;
+            exception_number_q <= 9'b0;
+            exception_priority_q <= 9'b0;
+            exception_frame_index_q <= 4'b0;
+            exception_frame_pointer_q <= 32'b0;
+            exception_return_pc_q <= 32'b0;
+            exception_saved_xpsr_q <= 32'b0;
+            exception_return_value_q <= 32'hFFFF_FFFF;
+            exception_restore_pc_q <= 32'b0;
+            exception_restore_xpsr_q <= 32'b0;
+            exception_return_to_handler_q <= 1'b0;
+            exception_return_to_psp_q <= 1'b0;
+            exception_return_aligned_q <= 1'b0;
+            fault_return_pc_q <= 32'b0;
+            primask_q          <= 32'b0;
+            faultmask_q        <= 32'b0;
+            basepri_q          <= 32'b0;
+            control_q          <= 8'b0;
+            event_q            <= 1'b0;
+            sleep_q            <= 1'b0;
+            fault_q            <= 1'b0;
+            lockup_q           <= 1'b0;
+            exclusive_valid_q  <= 1'b0;
+            exclusive_address_q <= 32'b0;
+            multi_reglist_q    <= 16'b0;
+            multi_index_q      <= 5'b0;
+            multi_count_q      <= 5'b0;
+            multi_address_mode_q <= 2'b0;
+            multi_address_q    <= 32'b0;
+            multi_start_address_q <= 32'b0;
+            multi_pc_load_q    <= 1'b0;
+            multi_pc_value_q   <= 32'b0;
+            dual_address_q     <= 32'b0;
+            dual_wb_value_q    <= 32'b0;
+            dual_base_q        <= 4'b0;
+            dual_rd_q          <= 4'b0;
+            dual_rt2_q         <= 4'b0;
+            dual_is_load_q     <= 1'b0;
+            dual_writeback_q   <= 1'b0;
+            ex_rd_q            <= 4'b0;
+            ex_rn_q            <= 4'b0;
+            ex_mem_size_q      <= 2'b0;
+            ex_mem_signed_q    <= 1'b0;
+            ex_writeback_q     <= 1'b0;
+            ex_is_exclusive_q  <= 1'b0;
+            mem_address_q      <= 32'b0;
+            mem_wb_value_q     <= 32'b0;
+            mem_is_load_q      <= 1'b0;
+            mem_branch_table_q <= 1'b0;
+            long_product_q     <= 32'b0;
+            long_result_low_q  <= 32'b0;
+            long_result_high_q <= 32'b0;
+            long_rd_lo_q       <= 4'b0;
+            long_rd_hi_q       <= 4'b0;
+            long_accumulate_q  <= 1'b0;
+        end else begin
+            event_q <= event_in | event_q;
+
+            // Reset-vector boot uses the instruction port before normal fetch.
+            case (boot_phase_q)
+                BOOT_SP: begin
+                    if (bus_error) begin
+                        fault_q  <= 1'b1;
+                        lockup_q <= 1'b1;
+                    end else if (bus_done) begin
+                        boot_phase_q <= BOOT_PC;
+                    end
+                end
+                BOOT_PC: begin
+                    if (bus_error) begin
+                        fault_q  <= 1'b1;
+                        lockup_q <= 1'b1;
+                    end else if (bus_done) begin
+                        reset_vector_q <= {bus_read_data[31:1], 1'b0};
+                        architectural_pc_q <= {bus_read_data[31:1], 1'b0};
+                        boot_phase_q <= BOOT_RUN;
+                        if (!bus_read_data[0]) begin
+                            fault_q  <= 1'b1;
+                            lockup_q <= 1'b1;
+                        end
+                    end
+                end
+                default: begin
+                    if (fetch_error) begin
+                        fault_q  <= 1'b1;
+                        lockup_q <= 1'b1;
+                    end
+                end
+            endcase
+
+            case (core_state_q)
+                CORE_READY: begin
+                    if (!exception_select_valid &&
+                        !(exception_return_request && exception_return_valid) &&
+                        instruction_valid && (boot_phase_q == BOOT_RUN)) begin
+                        if ((dec_illegal || dec_unpredictable ||
+                             dec_unsupported) &&
+                            condition_passed) begin
+                            fault_q      <= 1'b1;
+                            if (current_exception == 9'd3)
+                                lockup_q <= 1'b1;
+                        end else if ((dec_system_operation == SYS_BKPT ||
+                                      dec_system_operation == SYS_UDF) &&
+                                     condition_passed) begin
+                            fault_q      <= 1'b1;
+                            if (current_exception == 9'd3)
+                                lockup_q <= 1'b1;
+                        end else if (exception_return_request &&
+                                     !exception_return_valid) begin
+                            fault_q <= 1'b1;
+                            if (current_exception == 9'd3)
+                                lockup_q <= 1'b1;
+                        end else if (condition_passed) begin
+                            architectural_pc_q <= next_instruction_pc;
+
+                            if (branch_redirect) begin
+                                architectural_pc_q <= {branch_target[31:1], 1'b0};
+                                if (is_register_branch &&
+                                    !register_branch_target[0]) begin
+                                    fault_q      <= 1'b1;
+                                    lockup_q     <= 1'b1;
+                                    core_state_q <= CORE_LOCKUP;
+                                end
+                            end
+
+                            // MSR and CPS update architectural control state.
+                            if (dec_system_operation == SYS_MSR && msr_privileged) begin
+                                case (dec_special_register)
+                                    8'd16: primask_q <= {31'b0, msr_source_value[0]};
+                                    8'd17: basepri_q <= {24'b0,
+                                                         msr_source_value[7:0]};
+                                    8'd18: begin
+                                        if ((basepri_q[7:0] == 8'b0) ||
+                                            (msr_source_value[7:0] <
+                                             basepri_q[7:0]))
+                                            basepri_q <= {24'b0,
+                                                          msr_source_value[7:0]};
+                                    end
+                                    8'd19: faultmask_q <= {31'b0,
+                                                           msr_source_value[0]};
+                                    8'd20: control_q[1:0] <=
+                                        msr_source_value[1:0];
+                                    default: begin end
+                                endcase
+                            end
+
+                            if (dec_system_operation == SYS_CPS &&
+                                ((current_exception != 9'b0) ||
+                                 !control_q[0])) begin
+                                if (dec_imm32[1])
+                                    primask_q <= {31'b0, dec_imm32[0]};
+                                if (dec_imm32[2])
+                                    faultmask_q <= {31'b0, dec_imm32[0]};
+                            end
+
+                            if (dec_system_operation == SYS_WFI)
+                                sleep_q <= 1'b1;
+                            if (dec_system_operation == SYS_WFE)
+                                sleep_q <= !event_q;
+                            if (dec_system_operation == SYS_SEV)
+                                event_q <= 1'b1;
+                            if (dec_system_operation == SYS_CLREX)
+                                exclusive_valid_q <= 1'b0;
+
+                            if (is_div_instruction) begin
+                                core_state_q <= CORE_DIVIDE;
+                            end else if (is_mul_instruction &&
+                                         dec_result_is_64bit) begin
+                                long_product_q <= multiplier_result[31:0];
+                                long_result_low_q <= multiplier_result[31:0];
+                                long_result_high_q <= multiplier_result[63:32];
+                                long_rd_lo_q <= dec_rd;
+                                long_rd_hi_q <= dec_rt2;
+                                long_accumulate_q <= dec_multiply_accumulate;
+                                core_state_q <= CORE_LONG_LOW;
+                            end else if (is_multi_instruction) begin
+                                multi_reglist_q <= dec_reglist;
+                                multi_index_q   <= 5'd0;
+                                multi_base_q    <= dec_rn;
+                                multi_count_q   <= count_register_list(dec_reglist);
+                                multi_address_mode_q <= dec_address_mode;
+                                multi_is_load_q <= dec_is_load;
+                                multi_writeback_q <= dec_writeback;
+                                multi_original_base_q <= rf_data_a;
+                                multi_pc_load_q <= 1'b0;
+                                if (dec_address_mode == ADDR_DECREMENT_BEFORE)
+                                    multi_start_address_q <=
+                                        rf_data_a -
+                                        (count_register_list(dec_reglist) * 4);
+                                else
+                                    multi_start_address_q <= rf_data_a;
+                                multi_address_q <=
+                                    (dec_address_mode == ADDR_DECREMENT_BEFORE)
+                                    ? rf_data_a -
+                                      (count_register_list(dec_reglist) * 4)
+                                    : rf_data_a;
+                                core_state_q <= CORE_MULTI_SCAN;
+                            end else if (dec_is_dual) begin
+                                dual_address_q <= scalar_bus_address;
+                                dual_wb_value_q <= memory_writeback_value_comb;
+                                dual_base_q <= dec_rn;
+                                dual_rd_q <= dec_rd;
+                                dual_rt2_q <= dec_rt2;
+                                dual_is_load_q <= dec_is_load;
+                                dual_writeback_q <= dec_writeback;
+                                core_state_q <= CORE_DUAL_FIRST;
+                            end else if (scalar_ppb_access) begin
+                                // SCS reads and writes complete in this
+                                // instruction-boundary cycle.
+                                core_state_q <= CORE_READY;
+                            end else if (is_load_or_store &&
+                                         !(dec_is_exclusive && dec_is_store &&
+                                           !exclusive_monitor_match)) begin
+                                ex_rd_q        <= dec_rd;
+                                ex_rn_q        <= dec_rn;
+                                ex_mem_size_q  <= dec_mem_size;
+                                ex_mem_signed_q <= dec_mem_signed;
+                                ex_writeback_q <= dec_writeback;
+                                mem_address_q  <= scalar_bus_address;
+                                mem_wb_value_q <= memory_writeback_value_comb;
+                                mem_is_load_q  <= dec_is_load;
+                                mem_branch_table_q <=
+                                    (dec_branch_kind == BR_TABLE);
+                                mem_tbh_q <= dec_branch_table_halfword;
+                                ex_is_exclusive_q <= dec_is_exclusive;
+                                core_state_q <= CORE_MEMORY;
+                            end else if (dec_is_exclusive && dec_is_store &&
+                                         !exclusive_monitor_match) begin
+                                // A failed STREX consumes the local monitor
+                                // even though it performs no bus transaction.
+                                exclusive_valid_q <= 1'b0;
+                            end
+
+                            // STREX with a failed monitor is an immediate
+                            // instruction that reports failure in Rd.
+                        end
+                    end
+
+                    if (exception_select_valid &&
+                        (boot_phase_q == BOOT_RUN)) begin
+                        exception_number_q <= exception_select_number;
+                        exception_priority_q <= exception_select_priority;
+                        exception_frame_index_q <= 4'd0;
+                        exception_frame_pointer_q <=
+                            (active_sp - 32'd32) & 32'hFFFF_FFF8;
+                        exception_return_pc_q <= architectural_pc_q;
+                        exception_saved_xpsr_q <= {
+                            xpsr_value[31:10], active_sp[2], xpsr_value[8:0]
+                        };
+                        exception_return_value_q <=
+                            (current_exception == 9'b0)
+                            ? (control_q[1] ? 32'hFFFF_FFFD :
+                                            32'hFFFF_FFF9)
+                            : 32'hFFFF_FFF1;
+                        core_state_q <= CORE_EXC_STACK_START;
+                    end else if (exception_return_request &&
+                                 exception_return_valid) begin
+                        exception_return_value_q <= branch_target;
+                        exception_frame_index_q <= 4'd0;
+                        exception_frame_pointer_q <=
+                            branch_target[3:0] == 4'hD
+                            ? sp_process_value : sp_main_value;
+                        exception_return_to_handler_q <=
+                            branch_target[3:0] == 4'h1;
+                        exception_return_to_psp_q <= branch_target[2];
+                        exception_restore_pc_q <= 32'b0;
+                        exception_restore_xpsr_q <= 32'b0;
+                        core_state_q <= CORE_EXC_UNSTACK_START;
+                    end
+                end
+
+                CORE_MEMORY: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        lockup_q     <= 1'b1;
+                        core_state_q <= CORE_LOCKUP;
+                    end else if (bus_done) begin
+                        if (load_exception_return_candidate) begin
+                            if (load_exception_return_valid) begin
+                                exception_return_value_q <= loaded_value_comb;
+                                exception_frame_index_q <= 4'd0;
+                                exception_frame_pointer_q <=
+                                    (loaded_value_comb[3:0] == 4'hD)
+                                    ? sp_process_value : sp_main_value;
+                                exception_return_to_handler_q <=
+                                    (loaded_value_comb[3:0] == 4'h1);
+                                exception_return_to_psp_q <=
+                                    loaded_value_comb[2];
+                                exception_restore_pc_q <= 32'b0;
+                                exception_restore_xpsr_q <= 32'b0;
+                                core_state_q <= CORE_EXC_UNSTACK_START;
+                            end else begin
+                                fault_q <= 1'b1;
+                                core_state_q <= CORE_READY;
+                            end
+                        end else if (dec_branch_kind == BR_TABLE &&
+                                     mem_branch_table_q)
+                            architectural_pc_q <= {table_branch_target[31:1],
+                                                   1'b0};
+                        else if (mem_is_load_q && (ex_rd_q == 4'hF))
+                            architectural_pc_q <=
+                                {loaded_value_comb[31:1], 1'b0};
+
+                        if (ex_is_exclusive_q && mem_is_load_q) begin
+                            exclusive_valid_q   <= 1'b1;
+                            exclusive_address_q <= mem_address_q;
+                        end else if (ex_is_exclusive_q) begin
+                            exclusive_valid_q <= 1'b0;
+                        end
+
+                        if (!load_exception_return_candidate &&
+                            mem_is_load_q && ex_writeback_q)
+                            core_state_q <= CORE_MEMORY_WB;
+                        else if (!load_exception_return_candidate)
+                            core_state_q <= CORE_READY;
+                    end
+                end
+
+                CORE_MEMORY_WB: begin
+                    core_state_q <= CORE_READY;
+                end
+
+                CORE_DUAL_FIRST: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        core_state_q <= CORE_READY;
+                    end else if (bus_done) begin
+                        core_state_q <= CORE_DUAL_SECOND;
+                    end
+                end
+
+                CORE_DUAL_SECOND: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        core_state_q <= CORE_READY;
+                    end else if (bus_done) begin
+                        core_state_q <= dual_writeback_q
+                                      ? CORE_DUAL_WB : CORE_READY;
+                    end
+                end
+
+                CORE_DUAL_WB: begin
+                    core_state_q <= CORE_READY;
+                end
+
+                CORE_MULTI_SCAN: begin
+                    if (multi_index_q >= 5'd16) begin
+                        if (multi_writeback_q)
+                            core_state_q <= CORE_MULTI_WB;
+                        else
+                            core_state_q <= CORE_READY;
+                    end else if (multi_reglist_q[multi_index_q]) begin
+                        core_state_q <= CORE_MULTI_WAIT;
+                    end else begin
+                        multi_index_q <= multi_index_q + 5'd1;
+                    end
+                end
+
+                CORE_MULTI_WAIT: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        lockup_q     <= 1'b1;
+                        core_state_q <= CORE_LOCKUP;
+                    end else if (bus_done) begin
+                        if (multi_is_load_q && multi_index_q == 4'd15) begin
+                            multi_pc_value_q <= bus_read_data;
+                            multi_pc_load_q  <= 1'b1;
+                        end
+                        multi_index_q <= multi_index_q + 5'd1;
+                        multi_address_q <= multi_address_q + 32'd4;
+                        core_state_q <= CORE_MULTI_SCAN;
+                    end
+                end
+
+                CORE_MULTI_WB: begin
+                    // A loaded PC is released only after all stack data has
+                    // been consumed and the base pointer has advanced.
+                    core_state_q <= CORE_READY;
+                end
+
+                CORE_DIVIDE: begin
+                    if (div_done)
+                        core_state_q <= CORE_READY;
+                end
+
+                CORE_LONG_ACC: begin
+                    // This state captured the two product halves. Accumulation
+                    // uses the register values selected for the long result on
+                    // the following cycle by the arithmetic below.
+                    long_result_low_q <= long_product_q +
+                                         rf_data_c;
+                    core_state_q <= CORE_LONG_LOW;
+                end
+
+                CORE_LONG_LOW: begin
+                    core_state_q <= CORE_LONG_HIGH;
+                end
+
+                CORE_LONG_HIGH: begin
+                    core_state_q <= CORE_READY;
+                end
+
+                CORE_EXC_STACK_START: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        lockup_q     <= 1'b1;
+                        core_state_q <= CORE_LOCKUP;
+                    end else if (bus_done) begin
+                        if (exception_frame_index_q == 4'd7) begin
+                            exception_frame_index_q <= 4'd0;
+                            core_state_q <= CORE_EXC_VECTOR;
+                        end else begin
+                            exception_frame_index_q <=
+                                exception_frame_index_q + 4'd1;
+                        end
+                    end
+                end
+
+                CORE_EXC_VECTOR: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        lockup_q     <= 1'b1;
+                        core_state_q <= CORE_LOCKUP;
+                    end else if (bus_done) begin
+                        architectural_pc_q <= {bus_read_data[31:1], 1'b0};
+                        control_q[1] <= 1'b0;
+                        core_state_q <= CORE_READY;
+                    end
+                end
+
+                CORE_EXC_UNSTACK_START: begin
+                    if (bus_error) begin
+                        fault_q      <= 1'b1;
+                        lockup_q     <= 1'b1;
+                        core_state_q <= CORE_LOCKUP;
+                    end else if (bus_done) begin
+                        if (exception_frame_index_q == 4'd6) begin
+                            exception_restore_pc_q <= bus_read_data;
+                            exception_frame_index_q <= 4'd7;
+                        end else if (exception_frame_index_q == 4'd7) begin
+                            exception_restore_xpsr_q <= bus_read_data;
+                            architectural_pc_q <=
+                                {exception_restore_pc_q[31:1], 1'b0};
+                            control_q[1] <= exception_return_to_psp_q;
+                            core_state_q <= CORE_READY;
+                        end else begin
+                            exception_frame_index_q <=
+                                exception_frame_index_q + 4'd1;
+                        end
+                    end
+                end
+
+                CORE_LOCKUP: begin
+                    lockup_q <= 1'b1;
+                end
+
+                default: core_state_q <= CORE_READY;
+            endcase
+
+            if (event_in)
+                sleep_q <= 1'b0;
+            if (irq != 16'b0)
+                sleep_q <= 1'b0;
+        end
+    end
+endmodule
