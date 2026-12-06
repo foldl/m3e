@@ -6,6 +6,10 @@ Implementation: `rtl/core/m3_decoder.v`
 
 Directed testbench: `sim/tb_m3_decoder.v`
 
+Shared operation encodings live in `rtl/cortex_m3_encoding.vh`. The decoder,
+ALU, and core include that file inside their module bodies, keeping one source
+of truth while remaining Verilog-2005 localparams.
+
 Primary references:
 
 - ARMv7-M Architecture Reference Manual, A5.2 and A5.3 for encoding trees.

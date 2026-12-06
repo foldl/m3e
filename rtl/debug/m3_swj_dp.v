@@ -313,20 +313,6 @@ module m3_swj_dp #(
     reg        jtag_ap_wait_q;
     reg [1:0]  jtag_ap_expected_addr_q;
 
-    function [5:0] jtag_scan_width;
-        input [3:0] instruction;
-        begin
-            case (instruction)
-                JTAG_IDCODE: jtag_scan_width = 6'd32;
-                JTAG_DPACC:  jtag_scan_width = 6'd35;
-                JTAG_APACC:  jtag_scan_width = 6'd35;
-                default:     jtag_scan_width = 6'd1;
-            endcase
-        end
-    endfunction
-
-    wire [5:0] jtag_current_width = jtag_scan_width(ir_q);
-
     // This is the single sequential owner of the transport state and all DP
     // and MEM-AP control registers.
     always @(posedge clk or negedge reset_n) begin

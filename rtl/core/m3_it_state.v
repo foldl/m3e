@@ -19,10 +19,6 @@ module m3_it_state (
     output wire       condition_passed,
     output wire [7:0] next_it_state
 );
-    wire condition_n;
-    wire condition_z;
-    wire condition_c;
-    wire condition_v;
     reg  base_condition;
     wire invert_condition;
 

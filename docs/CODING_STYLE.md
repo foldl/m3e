@@ -34,6 +34,8 @@ module m3_example (
   `carry_in`, `exception_pending`.
 - Parameters and local constants: `UPPER_SNAKE_CASE`.
 - Use `localparam` for controller states and constants.
+- Define shared instruction encodings once in `cortex_m3_encoding.vh`. Include
+  it inside each consuming module rather than copying `localparam` blocks.
 
 ## Sequential and Combinational Logic
 

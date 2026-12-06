@@ -47,13 +47,8 @@ module m3_instruction_cache #(
     output reg  [31:0] hit_count,
     output reg  [31:0] miss_count
 );
-    localparam integer NUM_SETS    = (1 << INDEX_BITS);
-    localparam integer TOTAL_LINES = (NUM_SETS * 2);
-    localparam integer TAG_BITS    = (28 - INDEX_BITS);
-
-    localparam [1:0] MAINT_CLEAN            = 2'b00;
-    localparam [1:0] MAINT_INVALIDATE       = 2'b01;
-    localparam [1:0] MAINT_CLEAN_INVALIDATE = 2'b10;
+`include "m3_cache_encoding.vh"
+`include "m3_cache_geometry.vh"
 
     localparam [2:0] CACHE_IDLE       = 3'd0;
     localparam [2:0] CACHE_DIRECT     = 3'd1;
@@ -137,7 +132,7 @@ module m3_instruction_cache #(
             response_data_q   <= 32'b0;
             response_error_q  <= 1'b0;
             response_sent_q   <= 1'b0;
-            maint_op_q        <= MAINT_CLEAN;
+            maint_op_q        <= M3_MAINT_CLEAN;
             maint_all_q       <= 1'b0;
             maint_addr_q      <= 32'b0;
             maint_error_q     <= 1'b0;
@@ -281,8 +276,8 @@ module m3_instruction_cache #(
 
                 CACHE_MAINT: begin
                     maint_error_q <= (maint_op_q == 2'b11);
-                    if ((maint_op_q == MAINT_INVALIDATE) ||
-                        (maint_op_q == MAINT_CLEAN_INVALIDATE)) begin
+                    if ((maint_op_q == M3_MAINT_INVALIDATE) ||
+                        (maint_op_q == M3_MAINT_CLEAN_INVALIDATE)) begin
                         if (maint_all_q) begin
                             valid_q <= {TOTAL_LINES{1'b0}};
                             for (set_index = 0; set_index < NUM_SETS;

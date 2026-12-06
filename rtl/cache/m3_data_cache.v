@@ -51,13 +51,8 @@ module m3_data_cache #(
     output reg  [31:0] hit_count,
     output reg  [31:0] miss_count
 );
-    localparam integer NUM_SETS    = (1 << INDEX_BITS);
-    localparam integer TOTAL_LINES = (NUM_SETS * 2);
-    localparam integer TAG_BITS    = (28 - INDEX_BITS);
-
-    localparam [1:0] MAINT_CLEAN            = 2'b00;
-    localparam [1:0] MAINT_INVALIDATE       = 2'b01;
-    localparam [1:0] MAINT_CLEAN_INVALIDATE = 2'b10;
+`include "m3_cache_encoding.vh"
+`include "m3_cache_geometry.vh"
 
     localparam [3:0] CACHE_IDLE        = 4'd0;
     localparam [3:0] CACHE_DIRECT      = 4'd1;
@@ -161,7 +156,7 @@ module m3_data_cache #(
             response_data_q        <= 32'b0;
             response_error_q       <= 1'b0;
             response_sent_q        <= 1'b0;
-            maint_op_q             <= MAINT_CLEAN;
+            maint_op_q             <= M3_MAINT_CLEAN;
             maint_all_q            <= 1'b0;
             maint_addr_q           <= 32'b0;
             maint_line_addr_q      <= 32'b0;
@@ -461,7 +456,7 @@ module m3_data_cache #(
                     maint_scan_line_q <= 0;
                     maint_error_q     <= 1'b0;
                     maint_sent_q      <= 1'b0;
-                    if (maint_op == MAINT_INVALIDATE) begin
+                    if (maint_op == M3_MAINT_INVALIDATE) begin
                         if (maint_all) begin
                             valid_q <= {TOTAL_LINES{1'b0}};
                             dirty_q <= {TOTAL_LINES{1'b0}};
@@ -484,8 +479,8 @@ module m3_data_cache #(
                             lru_q[maint_addr[INDEX_BITS+3:4]] <= 1'b0;
                         end
                         state_q <= CACHE_MAINT_DONE;
-                    end else if (maint_op == MAINT_CLEAN ||
-                                 maint_op == MAINT_CLEAN_INVALIDATE) begin
+                    end else if (maint_op == M3_MAINT_CLEAN ||
+                                 maint_op == M3_MAINT_CLEAN_INVALIDATE) begin
                         state_q <= CACHE_MAINT_SCAN;
                     end else begin
                         maint_error_q <= 1'b1;
@@ -535,7 +530,7 @@ module m3_data_cache #(
 
                 CACHE_MAINT_DONE: begin
                     if (!maint_error_q &&
-                        (maint_op_q == MAINT_CLEAN_INVALIDATE)) begin
+                        (maint_op_q == M3_MAINT_CLEAN_INVALIDATE)) begin
                         if (maint_all_q) begin
                             valid_q <= {TOTAL_LINES{1'b0}};
                             dirty_q <= {TOTAL_LINES{1'b0}};

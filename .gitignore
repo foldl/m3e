@@ -1,5 +1,6 @@
 sim/out/
 runtime/
+a.out
 *.o
 *.bin
 *.deb

@@ -1,3 +1,4 @@
+`include "cortex_m3_defs.vh"
 `timescale 1ns/1ps
 
 // Scalar arithmetic, logic, and barrel-shift unit.
@@ -27,28 +28,7 @@ module m3_alu (
     output reg         shifted_carry,
     output reg  [4:0]  flags_nzcvq
 );
-    // Operation IDs are intentionally stable and documented for integration.
-    localparam [4:0] ALU_ADD = 5'd0;
-    localparam [4:0] ALU_SUB = 5'd1;
-    localparam [4:0] ALU_ADC = 5'd2;
-    localparam [4:0] ALU_SBC = 5'd3;
-    localparam [4:0] ALU_RSB = 5'd4;
-    localparam [4:0] ALU_AND = 5'd5;
-    localparam [4:0] ALU_ORR = 5'd6;
-    localparam [4:0] ALU_EOR = 5'd7;
-    localparam [4:0] ALU_MOV = 5'd8;
-    localparam [4:0] ALU_MVN = 5'd9;
-    localparam [4:0] ALU_CMP = 5'd10;
-    localparam [4:0] ALU_CMN = 5'd11;
-    localparam [4:0] ALU_TST = 5'd12;
-    localparam [4:0] ALU_BIC = 5'd13;
-    localparam [4:0] ALU_ORN = 5'd14;
-    localparam [4:0] ALU_PASS = 5'd15;
-
-    localparam [1:0] SHIFT_LSL = 2'd0;
-    localparam [1:0] SHIFT_LSR = 2'd1;
-    localparam [1:0] SHIFT_ASR = 2'd2;
-    localparam [1:0] SHIFT_ROR = 2'd3;
+`include "cortex_m3_encoding.vh"
 
     reg [31:0] effective_operand_a;
     reg [31:0] pre_shift_operand_b;
@@ -77,7 +57,7 @@ module m3_alu (
             shifted_carry = pre_shift_operand_b[0];
         end else begin
             case (shift_type)
-                SHIFT_LSL: begin
+                M3_SHIFT_LSL: begin
                     if (shift_amount == 6'd0) begin
                         shifted_value = pre_shift_operand_b;
                         shifted_carry = carry_in;
@@ -92,7 +72,7 @@ module m3_alu (
                     end
                 end
 
-                SHIFT_LSR: begin
+                M3_SHIFT_LSR: begin
                     if (shift_amount == 6'd0) begin
                         shifted_value = pre_shift_operand_b;
                         shifted_carry = carry_in;
@@ -107,7 +87,7 @@ module m3_alu (
                     end
                 end
 
-                SHIFT_ASR: begin
+                M3_SHIFT_ASR: begin
                     if (shift_amount == 6'd0) begin
                         shifted_value = pre_shift_operand_b;
                         shifted_carry = carry_in;
@@ -153,10 +133,10 @@ module m3_alu (
         flags_nzcvq = current_flags_nzcvq;
 
         case (alu_operation)
-            ALU_ADD, ALU_ADC, ALU_CMN: begin
+            M3_ALU_ADD, M3_ALU_ADC, M3_ALU_CMN: begin
                 arithmetic_operation = 1'b1;
                 logical_operation = 1'b0;
-                use_carry_in = (alu_operation == ALU_ADC);
+                use_carry_in = (alu_operation == M3_ALU_ADC);
                 arithmetic_sum = {1'b0, effective_operand_a} +
                                  {1'b0, shifted_value} +
                                  {{32{1'b0}}, use_carry_in};
@@ -168,10 +148,10 @@ module m3_alu (
                      ~result[31]);
             end
 
-            ALU_SUB, ALU_SBC, ALU_CMP: begin
+            M3_ALU_SUB, M3_ALU_SBC, M3_ALU_CMP: begin
                 arithmetic_operation = 1'b1;
                 logical_operation = 1'b0;
-                use_carry_in = (alu_operation != ALU_SBC) |
+                use_carry_in = (alu_operation != M3_ALU_SBC) |
                                carry_in;
                 arithmetic_sum = {1'b0, effective_operand_a} +
                                  {1'b0, ~shifted_value} +
@@ -182,7 +162,7 @@ module m3_alu (
                     (effective_operand_a[31] != result[31]);
             end
 
-            ALU_RSB: begin
+            M3_ALU_RSB: begin
                 arithmetic_operation = 1'b1;
                 logical_operation = 1'b0;
                 use_carry_in = 1'b1;
@@ -195,40 +175,40 @@ module m3_alu (
                     (shifted_value[31] != result[31]);
             end
 
-            ALU_AND, ALU_TST: begin
+            M3_ALU_AND, M3_ALU_TST: begin
                 logical_result = effective_operand_a & shifted_value;
                 result = logical_result;
             end
 
-            ALU_ORR: begin
+            M3_ALU_ORR: begin
                 logical_result = effective_operand_a | shifted_value;
                 result = logical_result;
             end
 
-            ALU_EOR: begin
+            M3_ALU_EOR: begin
                 logical_result = effective_operand_a ^ shifted_value;
                 result = logical_result;
             end
 
-            ALU_BIC: begin
+            M3_ALU_BIC: begin
                 logical_result = effective_operand_a & ~shifted_value;
                 result = logical_result;
             end
 
-            ALU_ORN: begin
+            M3_ALU_ORN: begin
                 logical_result = effective_operand_a | ~shifted_value;
                 result = logical_result;
             end
 
-            ALU_MOV: begin
+            M3_ALU_MOV: begin
                 result = shifted_value;
             end
 
-            ALU_MVN: begin
+            M3_ALU_MVN: begin
                 result = ~shifted_value;
             end
 
-            ALU_PASS: begin
+            M3_ALU_PASS: begin
                 result = shifted_value;
                 arithmetic_operation = 1'b0;
                 logical_operation = 1'b0;

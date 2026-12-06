@@ -49,7 +49,6 @@ module m3_mpu (
     reg [31:0] data_attr;
     reg        instruction_allowed_q;
     reg        data_allowed_q;
-    reg [2:0]  selected_region;
     reg [31:0] region_mask;
     reg [31:0] instruction_relative_address;
     reg [31:0] data_relative_address;

@@ -129,6 +129,8 @@ module cortex_m3_soc (
     output wire        data_bufferable,
     output wire        data_shareable
 );
+`include "m3_cache_encoding.vh"
+
     wire        core_instr_req;
     wire [31:0] core_instr_addr;
     wire [31:0] core_instr_rdata;
@@ -240,9 +242,6 @@ module cortex_m3_soc (
     assign dbg_prdata = dap_owns_debug_apb ? 32'b0 : debug_apb_prdata;
     assign dbg_pslverr = dap_owns_debug_apb ? 1'b0 : debug_apb_pslverr;
 
-    wire [31:0] instr_hit_count;
-    wire [31:0] instr_miss_count;
-
     wire [31:0] instr_cpu_rdata;
     wire        instr_cache_ready;
     wire        instr_cache_error;
@@ -258,9 +257,6 @@ module cortex_m3_soc (
     wire [127:0] instr_burst_rdata;
     wire        instr_burst_ready;
     wire        instr_burst_error;
-
-    wire [31:0] data_hit_count;
-    wire [31:0] data_miss_count;
 
     wire [31:0] data_cpu_rdata;
     wire        data_cache_ready;
@@ -297,9 +293,6 @@ module cortex_m3_soc (
     localparam [2:0] COHERENCE_IDLE       = 3'd0;
     localparam [2:0] COHERENCE_DATA_CLEAN = 3'd1;
     localparam [2:0] COHERENCE_I_INVALID  = 3'd2;
-    localparam [1:0] MAINT_CLEAN          = 2'b00;
-    localparam [1:0] MAINT_INVALIDATE     = 2'b01;
-
     wire data_request_is_apb =
         (core_data_addr[31:20] == 12'hE00) &&
         (core_data_addr[19:16] >= 4'h4);
@@ -521,7 +514,7 @@ module cortex_m3_soc (
         .reset_n(reset_n),
         .cache_enable(core_icache_enable),
         .maint_req(instr_maint_req_q),
-        .maint_op(MAINT_INVALIDATE),
+        .maint_op(M3_MAINT_INVALIDATE),
         .maint_all(1'b0),
         .maint_addr(coherence_addr_q),
         .maint_ready(instr_maint_ready),
@@ -541,8 +534,8 @@ module cortex_m3_soc (
         .burst_rdata(instr_burst_rdata),
         .burst_ready(instr_burst_ready),
         .burst_error(instr_burst_error),
-        .hit_count(instr_hit_count),
-        .miss_count(instr_miss_count)
+        .hit_count(),
+        .miss_count()
     );
 
     m3_axi4_burst_master instruction_axi (
@@ -596,7 +589,7 @@ module cortex_m3_soc (
         .cache_enable(core_dcache_enable),
         .write_policy(data_write_policy),
         .maint_req(data_maint_req_q),
-        .maint_op(MAINT_CLEAN),
+        .maint_op(M3_MAINT_CLEAN),
         .maint_all(1'b0),
         .maint_addr(coherence_addr_q),
         .maint_ready(data_maint_ready),
@@ -619,8 +612,8 @@ module cortex_m3_soc (
         .burst_rdata(data_burst_rdata),
         .burst_ready(data_burst_ready),
         .burst_error(data_burst_error),
-        .hit_count(data_hit_count),
-        .miss_count(data_miss_count)
+        .hit_count(),
+        .miss_count()
     );
 
     m3_axi4_burst_master data_axi (

@@ -82,6 +82,8 @@ module cortex_m3_core (
     output wire        icache_enable,
     output wire        dcache_enable
 );
+`include "cortex_m3_encoding.vh"
+
     // Main instruction-boundary controller.
     localparam [4:0] CORE_READY       = 5'd0;
     localparam [4:0] CORE_MEMORY      = 5'd1;
@@ -112,92 +114,6 @@ module cortex_m3_core (
     localparam [2:0] DEBUG_EVENT_HARDFAULT  = 3'd3;
     localparam [2:0] DEBUG_EVENT_MEMMANAGE  = 3'd4;
     localparam [2:0] DEBUG_EVENT_RESET      = 3'd5;
-
-    // ALU operation identifiers are part of m3_alu's public contract.
-    localparam [4:0] ALU_ADD = 5'd0;
-    localparam [4:0] ALU_SUB = 5'd1;
-    localparam [4:0] ALU_ADC = 5'd2;
-    localparam [4:0] ALU_SBC = 5'd3;
-    localparam [4:0] ALU_RSB = 5'd4;
-    localparam [4:0] ALU_AND = 5'd5;
-    localparam [4:0] ALU_ORR = 5'd6;
-    localparam [4:0] ALU_EOR = 5'd7;
-    localparam [4:0] ALU_MOV = 5'd8;
-    localparam [4:0] ALU_MVN = 5'd9;
-    localparam [4:0] ALU_CMP = 5'd10;
-    localparam [4:0] ALU_CMN = 5'd11;
-    localparam [4:0] ALU_TST = 5'd12;
-    localparam [4:0] ALU_BIC = 5'd13;
-    localparam [4:0] ALU_ORN = 5'd14;
-    localparam [4:0] ALU_PASS = 5'd15;
-
-    localparam [3:0] BR_NONE        = 4'd0;
-    localparam [3:0] BR_DIRECT      = 4'd1;
-    localparam [3:0] BR_CONDITIONAL = 4'd2;
-    localparam [3:0] BR_CBZ         = 4'd3;
-    localparam [3:0] BR_CBNZ        = 4'd4;
-    localparam [3:0] BR_REGISTER    = 4'd5;
-    localparam [3:0] BR_TABLE       = 4'd6;
-
-    localparam [7:0] SUB_NONE        = 8'h00;
-    localparam [7:0] SUB_MOV_REG     = 8'h01;
-    localparam [7:0] SUB_MOV_IMM     = 8'h02;
-    localparam [7:0] SUB_MVN         = 8'h03;
-    localparam [7:0] SUB_MOV_SHIFT   = 8'h04;
-    localparam [7:0] SUB_RRX         = 8'h05;
-    localparam [7:0] SUB_SXTB        = 8'h06;
-    localparam [7:0] SUB_SXTH        = 8'h07;
-    localparam [7:0] SUB_UXTB        = 8'h08;
-    localparam [7:0] SUB_UXTH        = 8'h09;
-    localparam [7:0] SUB_REV         = 8'h0A;
-    localparam [7:0] SUB_REV16       = 8'h0B;
-    localparam [7:0] SUB_REVSH       = 8'h0C;
-    localparam [7:0] SUB_RBIT        = 8'h0D;
-    localparam [7:0] SUB_CLZ         = 8'h0E;
-    localparam [7:0] SUB_BFC         = 8'h0F;
-    localparam [7:0] SUB_BFI         = 8'h10;
-    localparam [7:0] SUB_SBFX        = 8'h11;
-    localparam [7:0] SUB_UBFX        = 8'h12;
-    localparam [7:0] SUB_SSAT        = 8'h13;
-    localparam [7:0] SUB_USAT        = 8'h14;
-    localparam [7:0] SUB_MLA         = 8'h15;
-    localparam [7:0] SUB_MLS         = 8'h16;
-    localparam [7:0] SUB_MOVW        = 8'h17;
-    localparam [7:0] SUB_MOVT        = 8'h18;
-    localparam [7:0] SUB_ADR         = 8'h19;
-    localparam [7:0] SUB_PUSH        = 8'h1A;
-    localparam [7:0] SUB_POP         = 8'h1B;
-    localparam [7:0] SUB_LDM         = 8'h1C;
-    localparam [7:0] SUB_STM         = 8'h1D;
-    localparam [7:0] SUB_LDRD        = 8'h1E;
-    localparam [7:0] SUB_STRD        = 8'h1F;
-    localparam [7:0] SUB_TBB         = 8'h20;
-    localparam [7:0] SUB_TBH         = 8'h21;
-    localparam [7:0] SUB_SMULL       = 8'h22;
-    localparam [7:0] SUB_UMULL       = 8'h23;
-    localparam [7:0] SUB_SMLAL       = 8'h24;
-    localparam [7:0] SUB_UMLAL       = 8'h25;
-    localparam [7:0] SUB_CMN         = 8'h26;
-    localparam [7:0] SUB_TEQ         = 8'h27;
-
-    localparam [7:0] SYS_SVC = 8'h01;
-    localparam [7:0] SYS_BKPT = 8'h02;
-    localparam [7:0] SYS_MRS = 8'h03;
-    localparam [7:0] SYS_MSR = 8'h04;
-    localparam [7:0] SYS_CPS = 8'h05;
-    localparam [7:0] SYS_NOP = 8'h06;
-    localparam [7:0] SYS_YIELD = 8'h07;
-    localparam [7:0] SYS_WFE = 8'h08;
-    localparam [7:0] SYS_WFI = 8'h09;
-    localparam [7:0] SYS_SEV = 8'h0A;
-    localparam [7:0] SYS_DSB = 8'h0B;
-    localparam [7:0] SYS_DMB = 8'h0C;
-    localparam [7:0] SYS_ISB = 8'h0D;
-    localparam [7:0] SYS_CLREX = 8'h0E;
-    localparam [7:0] SYS_UDF = 8'h0F;
-
-    localparam [1:0] ADDR_INCREMENT_AFTER  = 2'd0;
-    localparam [1:0] ADDR_DECREMENT_BEFORE = 2'd1;
 
     reg [4:0]  core_state_q;
     reg [1:0]  boot_phase_q;
@@ -892,7 +808,7 @@ module cortex_m3_core (
         .operand_b(rf_data_b),
         .signed_mode(dec_multiply_signed),
         .accumulate(|dec_sub_op && dec_multiply_accumulate),
-        .subtract_accumulator(dec_sub_op == SUB_MLS),
+        .subtract_accumulator(dec_sub_op == M3_SUB_MLS),
         .accumulator_low(rf_data_c),
         .accumulator_high(rf_data_d),
         .product_low(),
@@ -1027,26 +943,14 @@ module cortex_m3_core (
     endfunction
 
     // Execution state captured when the instruction leaves Decode.
-    reg [5:0]  ex_op_group_q;
-    reg [7:0]  ex_sub_op_q;
     reg [3:0]  ex_rd_q;
     reg [3:0]  ex_rn_q;
-    reg [3:0]  ex_rm_q;
-    reg [3:0]  ex_rt2_q;
-    reg [31:0] ex_imm_q;
-    reg [31:0] ex_pc_q;
-    reg        ex_is_32bit_q;
-    reg        ex_setflags_q;
     reg        ex_mem_signed_q;
     reg [1:0]  ex_mem_size_q;
     reg        ex_writeback_q;
-    reg        ex_pre_index_q;
-    reg        ex_post_index_q;
     reg        ex_is_exclusive_q;
-    reg [1:0]  ex_address_mode_q;
     reg [31:0] mem_address_q;
     reg [31:0] mem_wb_value_q;
-    reg [31:0] mem_load_word_q;
     reg        mem_is_load_q;
     reg        mem_branch_table_q;
     reg        mem_tbh_q;
@@ -1105,19 +1009,14 @@ module cortex_m3_core (
         (dec_op_group == `M3_OP_LSL) || (dec_op_group == `M3_OP_LSR) ||
         (dec_op_group == `M3_OP_ASR) || (dec_op_group == `M3_OP_ROR);
     wire is_it_instruction =
-        (dec_system_operation == SYS_NOP) && (dec_it_mask != 4'b0000);
+        (dec_system_operation == M3_SYS_NOP) && (dec_it_mask != 4'b0000);
     wire is_register_branch =
-        (dec_branch_kind == BR_REGISTER);
+        (dec_branch_kind == M3_BR_REGISTER);
     wire is_load_or_store =
         dec_is_load || dec_is_store || dec_is_dual;
     wire is_div_instruction = (dec_op_group == `M3_OP_DIV);
     wire is_mul_instruction = (dec_op_group == `M3_OP_MUL);
     wire is_multi_instruction = dec_is_multiple;
-    wire debug_step_multicycle =
-        is_div_instruction ||
-        (is_mul_instruction && dec_result_is_64bit) ||
-        is_multi_instruction || is_load_or_store;
-
     assign pc_as_gpr = instruction_pc + 32'd4;
 
     // The third read port supplies the accumulator or a multiple-transfer
@@ -1272,11 +1171,11 @@ module cortex_m3_core (
         (boot_phase_q == BOOT_RUN) && fetch_instr_req &&
         !debug_blocks_execution;
     wire [31:0] mpu_scalar_data_address =
-        dec_branch_kind == BR_TABLE
+        dec_branch_kind == M3_BR_TABLE
         ? rf_data_a + (rf_data_b << dec_branch_table_halfword)
         : memory_effective_address_comb;
     wire [31:0] mpu_multi_start_address =
-        (dec_address_mode == ADDR_DECREMENT_BEFORE)
+        (dec_address_mode == M3_ADDR_DECREMENT_BEFORE)
         ? rf_data_a - (count_register_list(dec_reglist) * 4)
         : rf_data_a;
     wire [31:0] mpu_data_access_address =
@@ -1374,11 +1273,11 @@ module cortex_m3_core (
                           flag_n, flag_z, flag_c, flag_v);
 
     wire condition_passed =
-        (dec_branch_kind == BR_CONDITIONAL)
+        (dec_branch_kind == M3_BR_CONDITIONAL)
         ? condition_is_true(dec_condition, flag_n, flag_z, flag_c, flag_v)
-        : (dec_branch_kind == BR_CBZ)
+        : (dec_branch_kind == M3_BR_CBZ)
           ? (rf_data_a == 32'b0)
-          : (dec_branch_kind == BR_CBNZ)
+          : (dec_branch_kind == M3_BR_CBNZ)
             ? (rf_data_a != 32'b0)
             : in_it_block ? it_instruction_condition_passed : 1'b1;
 
@@ -1391,13 +1290,13 @@ module cortex_m3_core (
                               : direct_branch_target;
     wire branch_redirect =
         (core_state_q == CORE_READY) && instruction_valid &&
-        (dec_branch_kind != BR_NONE) && condition_passed &&
-        (dec_branch_kind != BR_TABLE) &&
+        (dec_branch_kind != M3_BR_NONE) && condition_passed &&
+        (dec_branch_kind != M3_BR_TABLE) &&
         !exception_select_valid && !debug_blocks_execution;
     wire exception_return_request =
         (core_state_q == CORE_READY) && instruction_valid &&
         (current_exception != 9'b0) &&
-        (dec_branch_kind == BR_REGISTER) && branch_redirect &&
+        (dec_branch_kind == M3_BR_REGISTER) && branch_redirect &&
         (branch_target[31:28] == 4'hF) &&
         !debug_blocks_execution;
     wire exception_return_valid =
@@ -1435,33 +1334,33 @@ module cortex_m3_core (
         alu_b_comb = (is_load_or_store && dec_offset_is_register)
                    ? rf_data_b
                    : dec_imm_valid ? dec_imm32 : rf_data_b;
-        alu_op_comb = ALU_PASS;
+        alu_op_comb = M3_ALU_PASS;
         alu_shift_comb = dec_shift_by_reg ? rf_data_b[5:0]
                                           : dec_shift_amount;
         alu_shift_type_comb = dec_shift_type;
         alu_shift_enable_comb = (dec_shift_amount != 6'd0) ||
                                 dec_shift_by_reg ||
-                                (dec_sub_op == SUB_RRX);
-        alu_shift_rrx_comb = (dec_sub_op == SUB_RRX);
+                                (dec_sub_op == M3_SUB_RRX);
+        alu_shift_rrx_comb = (dec_sub_op == M3_SUB_RRX);
         alu_invert_a_comb = dec_invert_a;
         alu_invert_b_comb = dec_invert_b;
 
         case (dec_op_group)
-            `M3_OP_ADD:  alu_op_comb = (dec_sub_op == SUB_CMN)
-                                      ? ALU_CMN : ALU_ADD;
-            `M3_OP_SUB:  alu_op_comb = ALU_SUB;
-            `M3_OP_ADC:  alu_op_comb = ALU_ADC;
-            `M3_OP_SBC:  alu_op_comb = ALU_SBC;
-            `M3_OP_RSB:  alu_op_comb = ALU_RSB;
-            `M3_OP_AND:  alu_op_comb = ALU_AND;
-            `M3_OP_ORR:  alu_op_comb = ALU_ORR;
-            `M3_OP_EOR:  alu_op_comb = ALU_EOR;
-            `M3_OP_MOV:  alu_op_comb = (dec_sub_op == SUB_MVN)
-                                      ? ALU_MVN : ALU_MOV;
-            `M3_OP_CMP:  alu_op_comb = ALU_CMP;
-            `M3_OP_TST:  alu_op_comb = ALU_TST;
+            `M3_OP_ADD:  alu_op_comb = (dec_sub_op == M3_SUB_CMN)
+                                      ? M3_ALU_CMN : M3_ALU_ADD;
+            `M3_OP_SUB:  alu_op_comb = M3_ALU_SUB;
+            `M3_OP_ADC:  alu_op_comb = M3_ALU_ADC;
+            `M3_OP_SBC:  alu_op_comb = M3_ALU_SBC;
+            `M3_OP_RSB:  alu_op_comb = M3_ALU_RSB;
+            `M3_OP_AND:  alu_op_comb = M3_ALU_AND;
+            `M3_OP_ORR:  alu_op_comb = M3_ALU_ORR;
+            `M3_OP_EOR:  alu_op_comb = M3_ALU_EOR;
+            `M3_OP_MOV:  alu_op_comb = (dec_sub_op == M3_SUB_MVN)
+                                      ? M3_ALU_MVN : M3_ALU_MOV;
+            `M3_OP_CMP:  alu_op_comb = M3_ALU_CMP;
+            `M3_OP_TST:  alu_op_comb = M3_ALU_TST;
             `M3_OP_LSL: begin
-                alu_op_comb = ALU_PASS;
+                alu_op_comb = M3_ALU_PASS;
                 alu_a_comb = 32'b0;
                 alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
                 alu_shift_type_comb = 2'd0;
@@ -1471,7 +1370,7 @@ module cortex_m3_core (
                     alu_shift_comb = rf_data_b[5:0];
             end
             `M3_OP_LSR: begin
-                alu_op_comb = ALU_PASS;
+                alu_op_comb = M3_ALU_PASS;
                 alu_a_comb = 32'b0;
                 alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
                 alu_shift_type_comb = 2'd1;
@@ -1481,7 +1380,7 @@ module cortex_m3_core (
                     alu_shift_comb = rf_data_b[5:0];
             end
             `M3_OP_ASR: begin
-                alu_op_comb = ALU_PASS;
+                alu_op_comb = M3_ALU_PASS;
                 alu_a_comb = 32'b0;
                 alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
                 alu_shift_type_comb = 2'd2;
@@ -1491,7 +1390,7 @@ module cortex_m3_core (
                     alu_shift_comb = rf_data_b[5:0];
             end
             `M3_OP_ROR: begin
-                alu_op_comb = ALU_PASS;
+                alu_op_comb = M3_ALU_PASS;
                 alu_a_comb = 32'b0;
                 alu_b_comb = dec_shift_by_reg ? rf_data_a : rf_data_b;
                 alu_shift_type_comb = 2'd3;
@@ -1501,10 +1400,10 @@ module cortex_m3_core (
                         alu_shift_comb = 6'd32;
                 end
             end
-            default: alu_op_comb = ALU_PASS;
+            default: alu_op_comb = M3_ALU_PASS;
         endcase
 
-        if (dec_sub_op == SUB_MVN)
+        if (dec_sub_op == M3_SUB_MVN)
             alu_invert_a_comb = 1'b0;
 
         // ADR and ADD Rd,PC use PC+4 with bits[1:0] forced to zero. Keep the
@@ -1525,26 +1424,26 @@ module cortex_m3_core (
     always @* begin
         execute_result_comb = alu_result;
         case (dec_sub_op)
-            SUB_SXTB: execute_result_comb = {{24{rf_data_b[7]}},
+            M3_SUB_SXTB: execute_result_comb = {{24{rf_data_b[7]}},
                                               rf_data_b[7:0]};
-            SUB_SXTH: execute_result_comb = {{16{rf_data_b[15]}},
+            M3_SUB_SXTH: execute_result_comb = {{16{rf_data_b[15]}},
                                               rf_data_b[15:0]};
-            SUB_UXTB: execute_result_comb = {24'b0, rf_data_b[7:0]};
-            SUB_UXTH: execute_result_comb = {16'b0, rf_data_b[15:0]};
-            SUB_REV:  execute_result_comb = reverse_bytes(rf_data_b);
-            SUB_REV16: execute_result_comb =
+            M3_SUB_UXTB: execute_result_comb = {24'b0, rf_data_b[7:0]};
+            M3_SUB_UXTH: execute_result_comb = {16'b0, rf_data_b[15:0]};
+            M3_SUB_REV:  execute_result_comb = reverse_bytes(rf_data_b);
+            M3_SUB_REV16: execute_result_comb =
                 {rf_data_b[23:16], rf_data_b[31:24],
                  rf_data_b[7:0], rf_data_b[15:8]};
-            SUB_REVSH: execute_result_comb =
+            M3_SUB_REVSH: execute_result_comb =
                 {{16{rf_data_b[7]}}, rf_data_b[7:0]};
-            SUB_RBIT: execute_result_comb = reverse_bits(rf_data_b);
-            SUB_CLZ:  execute_result_comb =
+            M3_SUB_RBIT: execute_result_comb = reverse_bits(rf_data_b);
+            M3_SUB_CLZ:  execute_result_comb =
                 {26'b0, count_leading_zeros(rf_data_b)};
-            SUB_MOVW: execute_result_comb =
+            M3_SUB_MOVW: execute_result_comb =
                 {16'b0, dec_imm32[15:0]};
-            SUB_MOVT: execute_result_comb =
+            M3_SUB_MOVT: execute_result_comb =
                 {dec_imm32[15:0], rf_data_a[15:0]};
-            SUB_BFC: begin
+            M3_SUB_BFC: begin
                 execute_result_comb = rf_data_a;
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
@@ -1553,7 +1452,7 @@ module cortex_m3_core (
                                       dec_bitfield_width)))
                         execute_result_comb[bit_index] = 1'b0;
             end
-            SUB_BFI: begin
+            M3_SUB_BFI: begin
                 execute_result_comb = rf_data_a;
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
@@ -1563,7 +1462,7 @@ module cortex_m3_core (
                         execute_result_comb[bit_index] =
                             rf_data_b[bit_index - dec_bitfield_lsb];
             end
-            SUB_SBFX: begin
+            M3_SUB_SBFX: begin
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1) begin
                     if (bit_index < dec_bitfield_width)
@@ -1575,7 +1474,7 @@ module cortex_m3_core (
                                       dec_bitfield_width - 1'b1];
                 end
             end
-            SUB_UBFX: begin
+            M3_SUB_UBFX: begin
                 execute_result_comb = 32'b0;
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
@@ -1583,7 +1482,7 @@ module cortex_m3_core (
                         execute_result_comb[bit_index] =
                             rf_data_b[dec_bitfield_lsb + bit_index];
             end
-            SUB_SSAT, SUB_USAT: begin
+            M3_SUB_SSAT, M3_SUB_USAT: begin
                 if (dec_saturate_unsigned) begin
                     if (rf_data_b > ((32'd1 << dec_bitfield_width) - 1))
                         execute_result_comb =
@@ -1735,8 +1634,8 @@ module cortex_m3_core (
             rf_write_enable_comb = 1'b1;
             rf_write_data_comb =
                 (dec_op_group == `M3_OP_MUL &&
-                 !(dec_sub_op == SUB_SMULL || dec_sub_op == SUB_UMULL ||
-                   dec_sub_op == SUB_SMLAL || dec_sub_op == SUB_UMLAL))
+                 !(dec_sub_op == M3_SUB_SMULL || dec_sub_op == M3_SUB_UMULL ||
+                   dec_sub_op == M3_SUB_SMLAL || dec_sub_op == M3_SUB_UMLAL))
                 ? multiplier_result_low : execute_result_comb;
         end else if (core_state_q == CORE_MEMORY && bus_done &&
                      mem_is_load_q && !mem_branch_table_q) begin
@@ -1769,7 +1668,7 @@ module cortex_m3_core (
             rf_write_enable_comb = 1'b1;
             rf_write_addr_comb = multi_base_q;
             rf_write_data_comb =
-                (multi_address_mode_q == ADDR_DECREMENT_BEFORE)
+                (multi_address_mode_q == M3_ADDR_DECREMENT_BEFORE)
                 ? multi_start_address_q
                 : multi_start_address_q + (multi_count_q * 4);
         end else if (core_state_q == CORE_DUAL_FIRST && bus_done &&
@@ -1826,7 +1725,7 @@ module cortex_m3_core (
             8'd20: special_register_read_comb = {24'b0, control_q};
             default: special_register_read_comb = 32'b0;
         endcase
-        if (dec_system_operation == SYS_MRS)
+        if (dec_system_operation == M3_SYS_MRS)
             execute_result_comb = special_register_read_comb;
     end
 
@@ -1836,7 +1735,7 @@ module cortex_m3_core (
     assign psr_msr_apsr_write =
         (core_state_q == CORE_READY) && instruction_valid &&
         !exception_select_valid && !exception_return_request &&
-        condition_passed && (dec_system_operation == SYS_MSR) &&
+        condition_passed && (dec_system_operation == M3_SYS_MSR) &&
         msr_privileged &&
         ((dec_special_register == 8'd0) ||
          (dec_special_register == 8'd1) ||
@@ -1887,7 +1786,7 @@ module cortex_m3_core (
         (core_state_q == CORE_READY) && instruction_valid &&
         !exception_select_valid && !exception_return_request &&
         !debug_blocks_execution &&
-        condition_passed && (dec_system_operation == SYS_SVC);
+        condition_passed && (dec_system_operation == M3_SYS_SVC);
     wire mpu_fault_request = mpu_instruction_fault || mpu_data_fault;
     wire memfault_delivery_allowed =
         scs_shcsr[16] &&
@@ -1899,8 +1798,8 @@ module cortex_m3_core (
          !debug_blocks_execution &&
          condition_passed &&
          (dec_illegal || dec_unpredictable || dec_unsupported ||
-          (dec_system_operation == SYS_BKPT) ||
-          (dec_system_operation == SYS_UDF))) ||
+          (dec_system_operation == M3_SYS_BKPT) ||
+          (dec_system_operation == M3_SYS_UDF))) ||
         ppb_unprivileged_write_fault ||
         ((core_state_q == CORE_MEMORY ||
           core_state_q == CORE_MULTI_WAIT) && bus_error) ||
@@ -1925,7 +1824,7 @@ module cortex_m3_core (
     // ---------------------------------------------------------------------
     wire [31:0] multi_bus_address = multi_address_q;
     wire [31:0] scalar_bus_address =
-        dec_branch_kind == BR_TABLE
+        dec_branch_kind == M3_BR_TABLE
         ? rf_data_a + (rf_data_b << dec_branch_table_halfword)
         : memory_effective_address_comb;
 
@@ -2427,8 +2326,8 @@ module cortex_m3_core (
                             fault_q      <= 1'b1;
                             if (current_exception == 9'd3)
                                 lockup_q <= 1'b1;
-                        end else if ((dec_system_operation == SYS_BKPT ||
-                                      dec_system_operation == SYS_UDF) &&
+                        end else if ((dec_system_operation == M3_SYS_BKPT ||
+                                      dec_system_operation == M3_SYS_UDF) &&
                                      condition_passed) begin
                             fault_q      <= 1'b1;
                             if (current_exception == 9'd3)
@@ -2453,7 +2352,7 @@ module cortex_m3_core (
                             end
 
                             // MSR and CPS update architectural control state.
-                            if (dec_system_operation == SYS_MSR && msr_privileged) begin
+                            if (dec_system_operation == M3_SYS_MSR && msr_privileged) begin
                                 case (dec_special_register)
                                     8'd16: primask_q <= {31'b0, msr_source_value[0]};
                                     8'd17: basepri_q <= {24'b0,
@@ -2473,7 +2372,7 @@ module cortex_m3_core (
                                 endcase
                             end
 
-                            if (dec_system_operation == SYS_CPS &&
+                            if (dec_system_operation == M3_SYS_CPS &&
                                 ((current_exception != 9'b0) ||
                                  !control_q[0])) begin
                                 if (dec_imm32[1])
@@ -2482,13 +2381,13 @@ module cortex_m3_core (
                                     faultmask_q <= {31'b0, dec_imm32[0]};
                             end
 
-                            if (dec_system_operation == SYS_WFI)
+                            if (dec_system_operation == M3_SYS_WFI)
                                 sleep_q <= 1'b1;
-                            if (dec_system_operation == SYS_WFE)
+                            if (dec_system_operation == M3_SYS_WFE)
                                 sleep_q <= !event_q;
-                            if (dec_system_operation == SYS_SEV)
+                            if (dec_system_operation == M3_SYS_SEV)
                                 event_q <= 1'b1;
-                            if (dec_system_operation == SYS_CLREX)
+                            if (dec_system_operation == M3_SYS_CLREX)
                                 exclusive_valid_q <= 1'b0;
 
                             if (is_div_instruction) begin
@@ -2512,14 +2411,14 @@ module cortex_m3_core (
                                 multi_writeback_q <= dec_writeback;
                                 multi_original_base_q <= rf_data_a;
                                 multi_pc_load_q <= 1'b0;
-                                if (dec_address_mode == ADDR_DECREMENT_BEFORE)
+                                if (dec_address_mode == M3_ADDR_DECREMENT_BEFORE)
                                     multi_start_address_q <=
                                         rf_data_a -
                                         (count_register_list(dec_reglist) * 4);
                                 else
                                     multi_start_address_q <= rf_data_a;
                                 multi_address_q <=
-                                    (dec_address_mode == ADDR_DECREMENT_BEFORE)
+                                    (dec_address_mode == M3_ADDR_DECREMENT_BEFORE)
                                     ? rf_data_a -
                                       (count_register_list(dec_reglist) * 4)
                                     : rf_data_a;
@@ -2549,7 +2448,7 @@ module cortex_m3_core (
                                 mem_wb_value_q <= memory_writeback_value_comb;
                                 mem_is_load_q  <= dec_is_load;
                                 mem_branch_table_q <=
-                                    (dec_branch_kind == BR_TABLE);
+                                    (dec_branch_kind == M3_BR_TABLE);
                                 mem_tbh_q <= dec_branch_table_halfword;
                                 ex_is_exclusive_q <= dec_is_exclusive;
                                 core_state_q <= CORE_MEMORY;
@@ -2584,9 +2483,10 @@ module cortex_m3_core (
                         };
                         exception_return_value_q <=
                             (current_exception == 9'b0)
-                            ? (control_q[1] ? 32'hFFFF_FFFD :
-                                            32'hFFFF_FFF9)
-                            : 32'hFFFF_FFF1;
+                            ? (control_q[1] ?
+                               `M3_EXC_RETURN_THREAD_PSP :
+                               `M3_EXC_RETURN_THREAD_MSP)
+                            : `M3_EXC_RETURN_HANDLER_MSP;
                         core_state_q <= CORE_EXC_STACK_START;
                     end else if (exception_return_request &&
                                  exception_return_valid) begin
@@ -2628,7 +2528,7 @@ module cortex_m3_core (
                                 fault_q <= 1'b1;
                                 core_state_q <= CORE_READY;
                             end
-                        end else if (dec_branch_kind == BR_TABLE &&
+                        end else if (dec_branch_kind == M3_BR_TABLE &&
                                      mem_branch_table_q)
                             architectural_pc_q <= {table_branch_target[31:1],
                                                    1'b0};
