@@ -340,11 +340,11 @@ module tb_m3_soc_coherence;
                              shared_memory.memory[32'h81]);
                     failures = failures + 1;
                 end
-                if (dut.instruction_cache.hit_count == 0 ||
-                    dut.data_cache.hit_count == 0) begin
+                if (dut.g_instruction_cache.instruction_cache.hit_count == 0 ||
+                    dut.g_data_cache.data_cache.hit_count == 0) begin
                     $display("FAIL: expected cache hits I=%0d D=%0d",
-                             dut.instruction_cache.hit_count,
-                             dut.data_cache.hit_count);
+                             dut.g_instruction_cache.instruction_cache.hit_count,
+                             dut.g_data_cache.data_cache.hit_count);
                     failures = failures + 1;
                 end
                 if (!instr_cacheable || lockup || fault) begin

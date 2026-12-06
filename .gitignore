@@ -1,6 +1,20 @@
-sim/out/
-runtime/
-a.out
+# Local software and simulation build outputs.
+/sim/out/
+/build/
+/runtime/
+/a.out
 *.o
 *.bin
 *.deb
+*.vvp
+
+# Temporary tool output.
+*.jou
+*.log
+*.str
+*.wdb
+
+# FPGA implementation outputs.
+*.bit
+*.dcp
+.Xil/

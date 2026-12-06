@@ -634,7 +634,7 @@ module tb_m3_soc;
                          cycles, dut.cpu.instruction_pc, dut.cpu.core_state_q,
                          dut.cpu.boot_phase_q,
                          dut.core_data_req, dut.core_data_addr, dut.core_data_we,
-                         dut.data_cache.state_q, dut.data_burst_req,
+                         dut.g_data_cache.data_cache.state_q, dut.data_burst_req,
                          dut.data_burst_addr, dut.data_axi.state_q,
                          d_awvalid, d_awready, d_wvalid, d_wready,
                          d_bvalid, d_bready,
@@ -642,10 +642,10 @@ module tb_m3_soc;
                          dut.cpu.fetch_unit.request_pc_q,
                          dut.core_instr_rdata, dut.core_instr_req,
                          dut.core_instr_ready, dut.instr_burst_ready,
-                         dut.instruction_cache.fill_set_q,
-                         dut.instruction_cache.request_word_q,
-                         dut.instruction_cache.fill_way_q,
-                         dut.instruction_cache.state_q,
+                         dut.g_instruction_cache.instruction_cache.fill_set_q,
+                         dut.g_instruction_cache.instruction_cache.request_word_q,
+                         dut.g_instruction_cache.instruction_cache.fill_way_q,
+                         dut.g_instruction_cache.instruction_cache.state_q,
                          i_arvalid, i_arready, i_araddr, i_rvalid, i_rdata,
                          d_arvalid, d_arready, d_araddr, d_rvalid, d_rdata,
                          apb_psel, apb_penable, apb_paddr,
@@ -659,15 +659,15 @@ module tb_m3_soc;
             if ($test$plusargs("TRACE") && dut.core_instr_ready)
                 $display("TRACE icache response=%08h word=%0d line1=%08h %08h %08h %08h line2=%08h %08h %08h %08h",
                          dut.core_instr_rdata,
-                         dut.instruction_cache.request_word_q,
-                         dut.instruction_cache.data_q[4],
-                         dut.instruction_cache.data_q[5],
-                         dut.instruction_cache.data_q[6],
-                         dut.instruction_cache.data_q[7],
-                         dut.instruction_cache.data_q[8],
-                         dut.instruction_cache.data_q[9],
-                         dut.instruction_cache.data_q[10],
-                         dut.instruction_cache.data_q[11]);
+                         dut.g_instruction_cache.instruction_cache.request_word_q,
+                         dut.g_instruction_cache.instruction_cache.data_q[4],
+                         dut.g_instruction_cache.instruction_cache.data_q[5],
+                         dut.g_instruction_cache.instruction_cache.data_q[6],
+                         dut.g_instruction_cache.instruction_cache.data_q[7],
+                         dut.g_instruction_cache.instruction_cache.data_q[8],
+                         dut.g_instruction_cache.instruction_cache.data_q[9],
+                         dut.g_instruction_cache.instruction_cache.data_q[10],
+                         dut.g_instruction_cache.instruction_cache.data_q[11]);
             if ((cycles >= 1200) && dap_test_done) begin
                 if (dut.cpu.regfile.r3_q !== 32'h1234_5679 ||
                     dut.cpu.regfile.r4_q !== 32'h1234_5679) begin
@@ -686,11 +686,11 @@ module tb_m3_soc;
                              dut.cpu.regfile.r7_q);
                     failures = failures + 1;
                 end
-                if (dut.instruction_cache.hit_count == 0 ||
-                    dut.data_cache.hit_count == 0) begin
+                if (dut.g_instruction_cache.instruction_cache.hit_count == 0 ||
+                    dut.g_data_cache.data_cache.hit_count == 0) begin
                     $display("FAIL: expected cache hits I=%0d D=%0d",
-                             dut.instruction_cache.hit_count,
-                             dut.data_cache.hit_count);
+                             dut.g_instruction_cache.instruction_cache.hit_count,
+                             dut.g_data_cache.data_cache.hit_count);
                     failures = failures + 1;
                 end
                 if (!instr_cacheable || lockup || fault) begin
@@ -725,9 +725,9 @@ module tb_m3_soc;
                      $time, dut.dap_apb_psel, dut.dap_apb_penable,
                      dut.dap_apb_pwrite, dut.dap_apb_paddr,
                      dut.dap_apb_pready, dap_ap_busy,
-                     dut.debug_transport.mem_ap.apb_state_q,
+                     dut.g_debug.debug_transport.mem_ap.apb_state_q,
                      dut.debug_apb_psel, dut.debug_apb_penable,
-                     dut.debug_unit.pready);
+                     dut.g_debug.debug_unit.pready);
         end
     end
 endmodule

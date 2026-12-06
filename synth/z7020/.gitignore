@@ -1,0 +1,26 @@
+# Vivado project and direct-flow build directories.
+direct_run/
+impl/
+reports/
+sim_work/
+z7020.cache/
+z7020.hw/
+z7020.ip_user_files/
+z7020.runs/
+z7020.sim/
+z7020.xpr
+
+# Generated FPGA images and checkpoints.
+*.bit
+*.bin
+*.dcp
+
+# Vivado and simulator transient files.
+*.backup.jou
+*.backup.log
+*.pb
+*.wdb
+*.xpr
+usage_statistics_webtalk.*
+
+build_firmware.ps1

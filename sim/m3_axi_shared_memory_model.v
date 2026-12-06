@@ -15,7 +15,8 @@
 // Optional error inputs inject a per-beat read error or whole-write error.
 module m3_axi_shared_memory_model #(
     parameter integer MEM_BYTES = 65536,
-    parameter integer WAIT_CYCLES = 1
+    parameter integer WAIT_CYCLES = 1,
+    parameter MEMFILE = ""
 ) (
     input  wire        clk,
     input  wire        reset_n,
@@ -255,7 +256,9 @@ module m3_axi_shared_memory_model #(
         for (init_index = 0; init_index < MEM_BYTES;
              init_index = init_index + 1)
             memory[init_index] = 8'b0;
-        if ($value$plusargs("MEMFILE=%s", init_file_name))
+        if (MEMFILE != "")
+            load_hex_file(MEMFILE);
+        else if ($value$plusargs("MEMFILE=%s", init_file_name))
             load_hex_file(init_file_name);
     end
 

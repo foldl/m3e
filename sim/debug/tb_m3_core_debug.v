@@ -264,7 +264,7 @@ module tb_m3_core_debug;
         if (reset_n && instr_req &&
             (core.fetch_instr_addr == 32'h0000_0100) &&
             (instr_addr == 32'h2000_2004) &&
-            (core.memory_protection_unit.instruction_address ==
+            (core.g_mpu.memory_protection_unit.instruction_address ==
              32'h0000_0100))
             remap_mpu_original_seen <= 1'b1;
     end

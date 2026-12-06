@@ -108,6 +108,10 @@ run_test tb_m3_qspi \
 run_test tb_m3_gpio \
     sim/peripherals/tb_m3_gpio.v rtl/peripherals/m3_gpio.v \
     rtl/bus/m3_axi4_register_slave.v
+run_test tb_m3_axi_dual_port_ram \
+    sim/tb_m3_axi_dual_port_ram.v \
+    rtl/memory/m3_axi_dual_port_ram.v \
+    rtl/memory/m3_axi_ram_storage_portable.v
 
 echo
 echo "PASS: all available M3E unit tests"

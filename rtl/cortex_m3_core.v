@@ -7,7 +7,10 @@
 // Fetch, Decode, and Execute are logical stages, while memory and divide
 // operations use explicit completion cycles. Every memory request obeys the
 // ready/error handshake documented in docs/ARCHITECTURE.md.
-module cortex_m3_core (
+module cortex_m3_core #(
+    parameter ENABLE_MPU = 1,
+    parameter ENABLE_DEBUG = 1
+) (
     input  wire        clk,
     input  wire        reset_n,
 
@@ -56,6 +59,7 @@ module cortex_m3_core (
     output wire        lockup,
     output wire        fault,
     output wire        core_halted,
+    output wire [31:0] program_counter,
     output wire        core_retired,
     output wire        core_reg_ready,
     output wire [31:0] core_reg_read_data,
@@ -137,7 +141,35 @@ module cortex_m3_core (
     reg [8:0]  exception_select_number;
     reg [8:0]  exception_select_priority;
     reg [8:0]  current_execution_priority;
-    integer    exception_scan_index;
+    reg        exception_irq_tree_valid [0:30];
+    reg [8:0]  exception_irq_tree_priority [0:30];
+    reg [4:0]  exception_irq_tree_number [0:30];
+    reg        exception_normal_tree_valid [0:6];
+    reg [8:0]  exception_normal_tree_priority [0:6];
+    reg [4:0]  exception_normal_tree_number [0:6];
+    integer    exception_tree_index;
+
+    // Declared before the priority helper functions so strict simulators do
+    // not reject forward references to SCS outputs.
+    wire [31:0]  scs_shpr1;
+    wire [31:0]  scs_shpr2;
+    wire [31:0]  scs_shpr3;
+    wire [2:0]   scs_priority_group;
+    wire [127:0] scs_irq_priorities;
+    wire [8:0]   current_exception;
+    wire         scs_nmi_pending;
+    wire         scs_hardfault_pending;
+    wire         scs_memfault_pending;
+    wire         scs_svcall_pending;
+    wire         scs_pendsv_pending;
+    wire         scs_systick_pending;
+    wire [15:0]  scs_enabled_irq;
+    wire [15:0]  scs_pending_irq;
+    wire [15:0]  scs_active_irq;
+    reg [31:0]   primask_q;
+    reg [31:0]   faultmask_q;
+    reg [31:0]   basepri_q;
+    reg [7:0]    control_q;
 
     function [8:0] exception_priority_of;
         input [8:0] exception_number;
@@ -243,6 +275,221 @@ module cortex_m3_core (
         exception_select_number = 9'b0;
         exception_select_priority = 9'd256;
 
+        // A balanced tournament tree limits interrupt priority selection to
+        // four comparator levels. The left subtree wins ties, preserving the
+        // original ascending-index scan behavior.
+        for (exception_tree_index = 0;
+             exception_tree_index < 16;
+             exception_tree_index = exception_tree_index + 1) begin
+            exception_irq_tree_valid[exception_tree_index] =
+                scs_enabled_irq[exception_tree_index] &&
+                scs_pending_irq[exception_tree_index] &&
+                !scs_active_irq[exception_tree_index] &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_group_priority_of(
+                      9'd16 + exception_tree_index) <
+                  {1'b0,
+                   (basepri_q[7:0] & exception_group_mask)}));
+            exception_irq_tree_priority[exception_tree_index] =
+                exception_group_priority_of(
+                    9'd16 + exception_tree_index);
+            exception_irq_tree_number[exception_tree_index] =
+                5'd16 + exception_tree_index;
+        end
+
+        for (exception_tree_index = 0;
+             exception_tree_index < 8;
+             exception_tree_index = exception_tree_index + 1) begin
+            if (exception_irq_tree_valid[exception_tree_index * 2] &&
+                (!exception_irq_tree_valid[exception_tree_index * 2 + 1] ||
+                 (exception_irq_tree_priority[exception_tree_index * 2] <=
+                  exception_irq_tree_priority[
+                      exception_tree_index * 2 + 1]))) begin
+                exception_irq_tree_valid[16 + exception_tree_index] = 1'b1;
+                exception_irq_tree_priority[16 + exception_tree_index] =
+                    exception_irq_tree_priority[exception_tree_index * 2];
+                exception_irq_tree_number[16 + exception_tree_index] =
+                    exception_irq_tree_number[exception_tree_index * 2];
+            end else begin
+                exception_irq_tree_valid[16 + exception_tree_index] =
+                    exception_irq_tree_valid[
+                        exception_tree_index * 2 + 1];
+                exception_irq_tree_priority[16 + exception_tree_index] =
+                    exception_irq_tree_priority[
+                        exception_tree_index * 2 + 1];
+                exception_irq_tree_number[16 + exception_tree_index] =
+                    exception_irq_tree_number[
+                        exception_tree_index * 2 + 1];
+            end
+        end
+
+        for (exception_tree_index = 0;
+             exception_tree_index < 4;
+             exception_tree_index = exception_tree_index + 1) begin
+            if (exception_irq_tree_valid[16 + exception_tree_index * 2] &&
+                (!exception_irq_tree_valid[
+                      16 + exception_tree_index * 2 + 1] ||
+                 (exception_irq_tree_priority[
+                      16 + exception_tree_index * 2] <=
+                  exception_irq_tree_priority[
+                      16 + exception_tree_index * 2 + 1]))) begin
+                exception_irq_tree_valid[24 + exception_tree_index] = 1'b1;
+                exception_irq_tree_priority[24 + exception_tree_index] =
+                    exception_irq_tree_priority[
+                        16 + exception_tree_index * 2];
+                exception_irq_tree_number[24 + exception_tree_index] =
+                    exception_irq_tree_number[
+                        16 + exception_tree_index * 2];
+            end else begin
+                exception_irq_tree_valid[24 + exception_tree_index] =
+                    exception_irq_tree_valid[
+                        16 + exception_tree_index * 2 + 1];
+                exception_irq_tree_priority[24 + exception_tree_index] =
+                    exception_irq_tree_priority[
+                        16 + exception_tree_index * 2 + 1];
+                exception_irq_tree_number[24 + exception_tree_index] =
+                    exception_irq_tree_number[
+                        16 + exception_tree_index * 2 + 1];
+            end
+        end
+
+        for (exception_tree_index = 0;
+             exception_tree_index < 2;
+             exception_tree_index = exception_tree_index + 1) begin
+            if (exception_irq_tree_valid[24 + exception_tree_index * 2] &&
+                (!exception_irq_tree_valid[
+                      24 + exception_tree_index * 2 + 1] ||
+                 (exception_irq_tree_priority[
+                      24 + exception_tree_index * 2] <=
+                  exception_irq_tree_priority[
+                      24 + exception_tree_index * 2 + 1]))) begin
+                exception_irq_tree_valid[28 + exception_tree_index] = 1'b1;
+                exception_irq_tree_priority[28 + exception_tree_index] =
+                    exception_irq_tree_priority[
+                        24 + exception_tree_index * 2];
+                exception_irq_tree_number[28 + exception_tree_index] =
+                    exception_irq_tree_number[
+                        24 + exception_tree_index * 2];
+            end else begin
+                exception_irq_tree_valid[28 + exception_tree_index] =
+                    exception_irq_tree_valid[
+                        24 + exception_tree_index * 2 + 1];
+                exception_irq_tree_priority[28 + exception_tree_index] =
+                    exception_irq_tree_priority[
+                        24 + exception_tree_index * 2 + 1];
+                exception_irq_tree_number[28 + exception_tree_index] =
+                    exception_irq_tree_number[
+                        24 + exception_tree_index * 2 + 1];
+            end
+        end
+
+        if (exception_irq_tree_valid[28] &&
+            (!exception_irq_tree_valid[29] ||
+             (exception_irq_tree_priority[28] <=
+              exception_irq_tree_priority[29]))) begin
+            exception_irq_tree_valid[30] = 1'b1;
+            exception_irq_tree_priority[30] =
+                exception_irq_tree_priority[28];
+            exception_irq_tree_number[30] =
+                exception_irq_tree_number[28];
+        end else begin
+            exception_irq_tree_valid[30] =
+                exception_irq_tree_valid[29];
+            exception_irq_tree_priority[30] =
+                exception_irq_tree_priority[29];
+            exception_irq_tree_number[30] =
+                exception_irq_tree_number[29];
+        end
+
+        // Fixed exceptions use the same tournament structure. Node order
+        // preserves the previous MemManage, SVC, PendSV, SysTick tie break.
+        exception_normal_tree_valid[0] =
+            scs_memfault_pending &&
+            (memfault_priority < memfault_execution_priority);
+        exception_normal_tree_priority[0] = memfault_priority;
+        exception_normal_tree_number[0] = 5'd4;
+
+        exception_normal_tree_valid[1] =
+            scs_svcall_pending &&
+            ((basepri_q[7:0] == 8'b0) ||
+             (exception_group_priority_of(9'd11) <
+              {1'b0, (basepri_q[7:0] & exception_group_mask)}));
+        exception_normal_tree_priority[1] =
+            exception_group_priority_of(9'd11);
+        exception_normal_tree_number[1] = 5'd11;
+
+        exception_normal_tree_valid[2] =
+            scs_pendsv_pending &&
+            ((basepri_q[7:0] == 8'b0) ||
+             (exception_group_priority_of(9'd14) <
+              {1'b0, (basepri_q[7:0] & exception_group_mask)}));
+        exception_normal_tree_priority[2] =
+            exception_group_priority_of(9'd14);
+        exception_normal_tree_number[2] = 5'd14;
+
+        exception_normal_tree_valid[3] =
+            scs_systick_pending &&
+            ((basepri_q[7:0] == 8'b0) ||
+             (exception_group_priority_of(9'd15) <
+              {1'b0, (basepri_q[7:0] & exception_group_mask)}));
+        exception_normal_tree_priority[3] =
+            exception_group_priority_of(9'd15);
+        exception_normal_tree_number[3] = 5'd15;
+
+        if (exception_normal_tree_valid[0] &&
+            (!exception_normal_tree_valid[1] ||
+             (exception_normal_tree_priority[0] <=
+              exception_normal_tree_priority[1]))) begin
+            exception_normal_tree_valid[4] = 1'b1;
+            exception_normal_tree_priority[4] =
+                exception_normal_tree_priority[0];
+            exception_normal_tree_number[4] =
+                exception_normal_tree_number[0];
+        end else begin
+            exception_normal_tree_valid[4] =
+                exception_normal_tree_valid[1];
+            exception_normal_tree_priority[4] =
+                exception_normal_tree_priority[1];
+            exception_normal_tree_number[4] =
+                exception_normal_tree_number[1];
+        end
+
+        if (exception_normal_tree_valid[2] &&
+            (!exception_normal_tree_valid[3] ||
+             (exception_normal_tree_priority[2] <=
+              exception_normal_tree_priority[3]))) begin
+            exception_normal_tree_valid[5] = 1'b1;
+            exception_normal_tree_priority[5] =
+                exception_normal_tree_priority[2];
+            exception_normal_tree_number[5] =
+                exception_normal_tree_number[2];
+        end else begin
+            exception_normal_tree_valid[5] =
+                exception_normal_tree_valid[3];
+            exception_normal_tree_priority[5] =
+                exception_normal_tree_priority[3];
+            exception_normal_tree_number[5] =
+                exception_normal_tree_number[3];
+        end
+
+        if (exception_normal_tree_valid[4] &&
+            (!exception_normal_tree_valid[5] ||
+             (exception_normal_tree_priority[4] <=
+              exception_normal_tree_priority[5]))) begin
+            exception_normal_tree_valid[6] = 1'b1;
+            exception_normal_tree_priority[6] =
+                exception_normal_tree_priority[4];
+            exception_normal_tree_number[6] =
+                exception_normal_tree_number[4];
+        end else begin
+            exception_normal_tree_valid[6] =
+                exception_normal_tree_valid[5];
+            exception_normal_tree_priority[6] =
+                exception_normal_tree_priority[5];
+            exception_normal_tree_number[6] =
+                exception_normal_tree_number[5];
+        end
+
         if (scs_nmi_pending) begin
             exception_select_number = 9'd2;
             exception_select_priority = 9'd0;
@@ -250,61 +497,19 @@ module cortex_m3_core (
             exception_select_number = 9'd3;
             exception_select_priority = 9'd1;
         end else if (!faultmask_q[0] && !primask_q[0]) begin
-            if (scs_memfault_pending &&
-                (memfault_priority < memfault_execution_priority) &&
-                (memfault_priority < exception_select_priority)) begin
-                exception_select_number = 9'd4;
-                exception_select_priority = memfault_priority;
-            end
-            if (scs_svcall_pending &&
-                exception_group_priority_of(9'd11) <
-                    exception_select_priority &&
-                ((basepri_q[7:0] == 8'b0) ||
-                 (exception_group_priority_of(9'd11) <
-                  {1'b0, (basepri_q[7:0] & exception_group_mask)}))) begin
-                exception_select_number = 9'd11;
+            if (exception_normal_tree_valid[6]) begin
+                exception_select_number =
+                    {4'b0, exception_normal_tree_number[6]};
                 exception_select_priority =
-                    exception_group_priority_of(9'd11);
+                    exception_normal_tree_priority[6];
             end
-            if (scs_pendsv_pending &&
-                exception_group_priority_of(9'd14) <
-                    exception_select_priority &&
-                ((basepri_q[7:0] == 8'b0) ||
-                 (exception_group_priority_of(9'd14) <
-                  {1'b0, (basepri_q[7:0] & exception_group_mask)}))) begin
-                exception_select_number = 9'd14;
+            if (exception_irq_tree_valid[30] &&
+                (exception_irq_tree_priority[30] <
+                 exception_select_priority)) begin
+                exception_select_number =
+                    {4'b0, exception_irq_tree_number[30]};
                 exception_select_priority =
-                    exception_group_priority_of(9'd14);
-            end
-            if (scs_systick_pending &&
-                exception_group_priority_of(9'd15) <
-                    exception_select_priority &&
-                ((basepri_q[7:0] == 8'b0) ||
-                 (exception_group_priority_of(9'd15) <
-                  {1'b0, (basepri_q[7:0] & exception_group_mask)}))) begin
-                exception_select_number = 9'd15;
-                exception_select_priority =
-                    exception_group_priority_of(9'd15);
-            end
-            for (exception_scan_index = 0;
-                 exception_scan_index < 16;
-                 exception_scan_index = exception_scan_index + 1) begin
-                if (scs_enabled_irq[exception_scan_index] &&
-                    scs_pending_irq[exception_scan_index] &&
-                    !scs_active_irq[exception_scan_index] &&
-                    (exception_group_priority_of(
-                         9'd16 + exception_scan_index) <
-                     exception_select_priority) &&
-                    ((basepri_q[7:0] == 8'b0) ||
-                     (exception_group_priority_of(
-                          9'd16 + exception_scan_index) <
-                      {1'b0,
-                       (basepri_q[7:0] & exception_group_mask)}))) begin
-                    exception_select_number = 9'd16 + exception_scan_index;
-                    exception_select_priority =
-                        exception_group_priority_of(
-                            exception_select_number);
-                end
+                    exception_irq_tree_priority[30];
             end
         end
 
@@ -464,10 +669,6 @@ module cortex_m3_core (
         .result_is_64bit(dec_result_is_64bit)
     );
 
-    reg [31:0] primask_q;
-    reg [31:0] faultmask_q;
-    reg [31:0] basepri_q;
-    reg [7:0]  control_q;
     reg        event_q;
     reg        sleep_q;
     reg        fault_q;
@@ -530,7 +731,6 @@ module cortex_m3_core (
     wire flag_c;
     wire flag_v;
     wire flag_q;
-    wire [8:0] current_exception;
     wire [7:0] it_state;
     wire       thumb_state;
     wire [31:0] xpsr_value;
@@ -603,23 +803,9 @@ module cortex_m3_core (
     wire [3:0]  scs_write_strobes;
     wire [31:0] scs_read_data;
     wire [31:0] scs_vtor;
-    wire [31:0] scs_shpr1;
-    wire [31:0] scs_shpr2;
-    wire [31:0] scs_shpr3;
     wire [31:0] scs_shcsr;
     wire [31:0] scs_cfsr;
     wire [31:0] scs_ccr;
-    wire [2:0]  scs_priority_group;
-    wire        scs_nmi_pending;
-    wire        scs_hardfault_pending;
-    wire        scs_memfault_pending;
-    wire        scs_svcall_pending;
-    wire        scs_pendsv_pending;
-    wire        scs_systick_pending;
-    wire [15:0] scs_enabled_irq;
-    wire [15:0] scs_pending_irq;
-    wire [15:0] scs_active_irq;
-    wire [127:0] scs_irq_priorities;
     wire [31:0] system_debug_read_data;
     wire        dwt_watchpoint_request;
     wire [31:0] dwt_watchpoint_pc;
@@ -1213,31 +1399,66 @@ module cortex_m3_core (
         scalar_ppb_access && dec_is_store && condition_passed &&
         !mpu_privileged;
 
-    m3_mpu memory_protection_unit (
-        .clk(clk),
-        .reset_n(reset_n),
-        .write_enable(scs_write_enable && is_mpu_register_access),
-        .register_offset(mpu_scs_offset[5:0]),
-        .write_data(scs_write_data),
-        .write_strobes(scs_write_strobes),
-        .read_data(mpu_read_data),
-        .privileged(mpu_privileged),
-        .high_priority_handler(mpu_high_priority_handler),
-        .instruction_access(mpu_check_instruction),
-        .instruction_address(fetch_instr_addr),
-        .instruction_allowed(),
-        .instruction_fault(mpu_instruction_fault),
-        .instruction_cacheable(mpu_instruction_cacheable),
-        .data_access(mpu_check_data),
-        .data_write(mpu_data_write),
-        .data_address(mpu_data_access_address),
-        .data_allowed(),
-        .data_fault(mpu_data_fault),
-        .data_cacheable(mpu_data_cacheable),
-        .data_bufferable(mpu_data_bufferable),
-        .data_shareable(mpu_data_shareable),
-        .data_tex(mpu_data_tex)
-    );
+    function [31:0] default_memory_attributes;
+        input [31:0] address;
+        begin
+            case (address[31:29])
+                3'b000: default_memory_attributes = 32'h0002_0000;
+                3'b001: default_memory_attributes = 32'h0003_0000;
+                3'b010: default_memory_attributes = 32'h1000_0000;
+                3'b011: default_memory_attributes = 32'h0003_0000;
+                3'b100: default_memory_attributes = 32'h0002_0000;
+                3'b101: default_memory_attributes = 32'h1004_0000;
+                3'b110: default_memory_attributes = 32'h1000_0000;
+                default: default_memory_attributes = 32'h1004_0000;
+            endcase
+        end
+    endfunction
+
+    generate
+        if (ENABLE_MPU) begin : g_mpu
+            m3_mpu memory_protection_unit (
+                .clk(clk),
+                .reset_n(reset_n),
+                .write_enable(scs_write_enable && is_mpu_register_access),
+                .register_offset(mpu_scs_offset[5:0]),
+                .write_data(scs_write_data),
+                .write_strobes(scs_write_strobes),
+                .read_data(mpu_read_data),
+                .privileged(mpu_privileged),
+                .high_priority_handler(mpu_high_priority_handler),
+                .instruction_access(mpu_check_instruction),
+                .instruction_address(fetch_instr_addr),
+                .instruction_allowed(),
+                .instruction_fault(mpu_instruction_fault),
+                .instruction_cacheable(mpu_instruction_cacheable),
+                .data_access(mpu_check_data),
+                .data_write(mpu_data_write),
+                .data_address(mpu_data_access_address),
+                .data_allowed(),
+                .data_fault(mpu_data_fault),
+                .data_cacheable(mpu_data_cacheable),
+                .data_bufferable(mpu_data_bufferable),
+                .data_shareable(mpu_data_shareable),
+                .data_tex(mpu_data_tex)
+            );
+        end else begin : g_no_mpu
+            wire [31:0] instruction_default_attributes =
+                default_memory_attributes(fetch_instr_addr);
+            wire [31:0] data_default_attributes =
+                default_memory_attributes(mpu_data_access_address);
+
+            assign mpu_read_data = 32'b0;
+            assign mpu_instruction_fault = 1'b0;
+            assign mpu_data_fault = 1'b0;
+            assign mpu_instruction_cacheable =
+                instruction_default_attributes[17];
+            assign mpu_data_cacheable = data_default_attributes[17];
+            assign mpu_data_bufferable = data_default_attributes[16];
+            assign mpu_data_shareable = data_default_attributes[18];
+            assign mpu_data_tex = 3'b0;
+        end
+    endgenerate
 
     assign instr_cacheable = mpu_instruction_cacheable;
     assign data_cacheable = mpu_data_cacheable;
@@ -1966,6 +2187,7 @@ module cortex_m3_core (
     assign sleep = sleep_q;
     assign lockup = lockup_q;
     assign fault = fault_q;
+    assign program_counter = architectural_pc_q;
 
     assign div_start =
         (core_state_q == CORE_READY) && instruction_valid &&
@@ -2044,40 +2266,57 @@ module cortex_m3_core (
     // ---------------------------------------------------------------------
     // Internal DWT/FPB window and compact trace integration.
     // ---------------------------------------------------------------------
-    m3_system_debug system_debug (
-        .clk(clk),
-        .reset_n(reset_n),
-        .write_enable(system_debug_write_enable),
-        .read_enable(system_debug_read_enable),
-        .address((debug_ppb_accept && debug_ppb_is_system_debug)
-                 ? debug_ppb_paddr : memory_effective_address_comb),
-        .write_data((debug_ppb_accept && debug_ppb_is_system_debug)
-                    ? debug_ppb_pwdata : rf_data_c),
-        .write_strobes((debug_ppb_accept && debug_ppb_is_system_debug)
-                       ? debug_ppb_pstrb : scs_write_strobes),
-        .read_data(system_debug_read_data),
-        .core_running(!debug_halted_q && !debug_halt_pending_q),
-        .core_halted(debug_halted_q),
-        .instruction_retire(debug_instruction_retired_q),
-        .instruction_pc(debug_retire_pc_q),
-        .data_access(dwt_data_access_q),
-        .data_write(dwt_data_write_q),
-        .data_address(dwt_data_address_q),
-        .data_size(dwt_data_size_q),
-        .data_value(dwt_data_value_q),
-        .fetch_address(fetch_instr_addr),
-        .watchpoint_request(dwt_watchpoint_request),
-        .watchpoint_pc(dwt_watchpoint_pc),
-        .dwt_event_valid(dwt_event_valid),
-        .dwt_event_kind(dwt_event_kind),
-        .dwt_event_pc(dwt_event_pc),
-        .dwt_event_address(dwt_event_address),
-        .dwt_event_data(dwt_event_data),
-        .fpb_breakpoint_valid(fpb_breakpoint_valid),
-        .fpb_breakpoint_address(fpb_breakpoint_address),
-        .fpb_remap_valid(fpb_remap_valid),
-        .fpb_remap_address(fpb_remap_address)
-    );
+    generate
+        if (ENABLE_DEBUG) begin : g_system_debug
+            m3_system_debug system_debug (
+                .clk(clk),
+                .reset_n(reset_n),
+                .write_enable(system_debug_write_enable),
+                .read_enable(system_debug_read_enable),
+                .address((debug_ppb_accept && debug_ppb_is_system_debug)
+                         ? debug_ppb_paddr : memory_effective_address_comb),
+                .write_data((debug_ppb_accept && debug_ppb_is_system_debug)
+                            ? debug_ppb_pwdata : rf_data_c),
+                .write_strobes((debug_ppb_accept && debug_ppb_is_system_debug)
+                               ? debug_ppb_pstrb : scs_write_strobes),
+                .read_data(system_debug_read_data),
+                .core_running(!debug_halted_q && !debug_halt_pending_q),
+                .core_halted(debug_halted_q),
+                .instruction_retire(debug_instruction_retired_q),
+                .instruction_pc(debug_retire_pc_q),
+                .data_access(dwt_data_access_q),
+                .data_write(dwt_data_write_q),
+                .data_address(dwt_data_address_q),
+                .data_size(dwt_data_size_q),
+                .data_value(dwt_data_value_q),
+                .fetch_address(fetch_instr_addr),
+                .watchpoint_request(dwt_watchpoint_request),
+                .watchpoint_pc(dwt_watchpoint_pc),
+                .dwt_event_valid(dwt_event_valid),
+                .dwt_event_kind(dwt_event_kind),
+                .dwt_event_pc(dwt_event_pc),
+                .dwt_event_address(dwt_event_address),
+                .dwt_event_data(dwt_event_data),
+                .fpb_breakpoint_valid(fpb_breakpoint_valid),
+                .fpb_breakpoint_address(fpb_breakpoint_address),
+                .fpb_remap_valid(fpb_remap_valid),
+                .fpb_remap_address(fpb_remap_address)
+            );
+        end else begin : g_no_system_debug
+            assign system_debug_read_data = 32'b0;
+            assign dwt_watchpoint_request = 1'b0;
+            assign dwt_watchpoint_pc = 32'b0;
+            assign dwt_event_valid = 1'b0;
+            assign dwt_event_kind = 3'b0;
+            assign dwt_event_pc = 32'b0;
+            assign dwt_event_address = 32'b0;
+            assign dwt_event_data = 32'b0;
+            assign fpb_breakpoint_valid = 1'b0;
+            assign fpb_breakpoint_address = 32'b0;
+            assign fpb_remap_valid = 1'b0;
+            assign fpb_remap_address = 32'b0;
+        end
+    endgenerate
 
     wire fpb_breakpoint_present =
         instruction_valid && fpb_breakpoint_hit_q &&
@@ -2135,33 +2374,44 @@ module cortex_m3_core (
         exception_vector_complete ? exception_number_q :
                                      current_exception;
 
-    m3_trace_unit trace_unit (
-        .clk(clk),
-        .reset_n(reset_n),
-        .enable(debug_trace_enable_active),
-        .instruction_retire(debug_instruction_retired_q),
-        .instruction_pc(debug_retire_pc_q),
-        .exception_event(trace_exception_event),
-        .exception_enter(exception_vector_complete),
-        .exception_number(trace_exception_number),
-        .watchpoint_event(dwt_watchpoint_request),
-        .watchpoint_pc(dwt_watchpoint_pc),
-        .fpb_event(fpb_breakpoint_event),
-        .fpb_pc(fpb_breakpoint_address),
-        .dwt_event(dwt_event_valid),
-        .dwt_kind(dwt_event_kind),
-        .dwt_pc(dwt_event_pc),
-        .dwt_address(dwt_event_address),
-        .dwt_data(dwt_event_data),
-        .trace_valid(trace_valid),
-        .trace_ready(trace_ready_active),
-        .trace_kind(trace_kind),
-        .trace_pc(trace_pc),
-        .trace_address(trace_address),
-        .trace_data(trace_data),
-        .trace_exception(trace_exception),
-        .overflow()
-    );
+    generate
+        if (ENABLE_DEBUG) begin : g_trace_unit
+            m3_trace_unit trace_unit (
+                .clk(clk),
+                .reset_n(reset_n),
+                .enable(debug_trace_enable_active),
+                .instruction_retire(debug_instruction_retired_q),
+                .instruction_pc(debug_retire_pc_q),
+                .exception_event(trace_exception_event),
+                .exception_enter(exception_vector_complete),
+                .exception_number(trace_exception_number),
+                .watchpoint_event(dwt_watchpoint_request),
+                .watchpoint_pc(dwt_watchpoint_pc),
+                .fpb_event(fpb_breakpoint_event),
+                .fpb_pc(fpb_breakpoint_address),
+                .dwt_event(dwt_event_valid),
+                .dwt_kind(dwt_event_kind),
+                .dwt_pc(dwt_event_pc),
+                .dwt_address(dwt_event_address),
+                .dwt_data(dwt_event_data),
+                .trace_valid(trace_valid),
+                .trace_ready(trace_ready_active),
+                .trace_kind(trace_kind),
+                .trace_pc(trace_pc),
+                .trace_address(trace_address),
+                .trace_data(trace_data),
+                .trace_exception(trace_exception),
+                .overflow()
+            );
+        end else begin : g_no_trace_unit
+            assign trace_valid = 1'b0;
+            assign trace_kind = 3'b0;
+            assign trace_pc = 32'b0;
+            assign trace_address = 32'b0;
+            assign trace_data = 32'b0;
+            assign trace_exception = 9'b0;
+        end
+    endgenerate
 
     // ---------------------------------------------------------------------
     // Instruction-boundary controller.
@@ -2394,6 +2644,9 @@ module cortex_m3_core (
                                 exclusive_valid_q <= 1'b0;
 
                             if (is_div_instruction) begin
+                                // Writeback occurs after the iterative divider
+                                // completes, so capture the destination now.
+                                ex_rd_q <= dec_rd;
                                 core_state_q <= CORE_DIVIDE;
                             end else if (is_mul_instruction &&
                                          dec_result_is_64bit) begin

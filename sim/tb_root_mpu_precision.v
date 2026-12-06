@@ -169,9 +169,9 @@ module mpu_precision_fixture #(
     };
     assign current_exception = dut.current_exception;
     assign mpu_ctrl = {
-        29'b0, dut.memory_protection_unit.privdefena_q,
-        dut.memory_protection_unit.hfnmiena_q,
-        dut.memory_protection_unit.enable_q
+        29'b0, dut.g_mpu.memory_protection_unit.privdefena_q,
+        dut.g_mpu.memory_protection_unit.hfnmiena_q,
+        dut.g_mpu.memory_protection_unit.enable_q
     };
     assign faultmask = dut.faultmask_q[0];
     assign faultmask_seen = faultmask_seen_q;

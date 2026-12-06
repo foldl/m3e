@@ -8,7 +8,11 @@
 // - an APB burst adapter with an internal FIFO UART;
 // - internal AXI QSPI and GPIO peripherals; and
 // - ordered self-modifying-code maintenance and an APB debugger port.
-module cortex_m3_soc (
+module cortex_m3_soc #(
+    parameter ENABLE_MPU = 1,
+    parameter ENABLE_DEBUG = 1,
+    parameter ENABLE_CACHES = 1
+) (
     input  wire        clk,
     input  wire        reset_n,
 
@@ -142,6 +146,10 @@ module cortex_m3_soc (
     output wire        lockup,
     output wire        fault,
     output wire        core_halted,
+    output wire [31:0] program_counter,
+    output wire        debug_instr_req,
+    output wire        debug_instr_ready,
+    output wire        debug_instr_error,
     output wire        instr_cacheable,
     output wire        data_cacheable,
     output wire        data_bufferable,
@@ -158,6 +166,9 @@ module cortex_m3_soc (
     wire [31:0] core_instr_rdata;
     wire        core_instr_ready;
     wire        core_instr_error;
+    assign debug_instr_req = core_instr_req;
+    assign debug_instr_ready = core_instr_ready;
+    assign debug_instr_error = core_instr_error;
 
     wire        core_data_req;
     wire        core_data_we;
@@ -454,17 +465,31 @@ module cortex_m3_soc (
         data_cache_ready && !data_cache_error &&
         !data_request_is_peripheral;
     wire coherence_gate =
-        coherence_active_q || data_write_completed;
+        ENABLE_CACHES && (coherence_active_q || data_write_completed);
 
-    wire instr_cpu_req = core_instr_req && !coherence_gate;
-    wire data_cpu_req = core_data_req && !coherence_active_q;
+    wire instr_cpu_req =
+        ENABLE_CACHES && core_instr_req && !coherence_gate;
+    wire data_cpu_req =
+        ENABLE_CACHES && core_data_req && !coherence_active_q;
 
-    assign core_instr_rdata = instr_cpu_rdata;
-    assign core_instr_ready = instr_cache_ready && !coherence_gate;
-    assign core_instr_error = instr_cache_error && !coherence_gate;
-    assign core_data_rdata = data_cpu_rdata;
-    assign core_data_ready = data_cache_ready && !coherence_active_q;
-    assign core_data_error = data_cache_error && !coherence_active_q;
+    assign core_instr_rdata =
+        ENABLE_CACHES ? instr_cpu_rdata : instr_burst_rdata[31:0];
+    assign core_instr_ready =
+        ENABLE_CACHES ? (instr_cache_ready && !coherence_gate)
+                      : instr_burst_ready;
+    assign core_instr_error =
+        ENABLE_CACHES ? (instr_cache_error && !coherence_gate)
+                      : instr_burst_error;
+    assign core_data_rdata =
+        ENABLE_CACHES ? data_cpu_rdata :
+        data_request_is_peripheral ? data_apb_rdata[31:0]
+                                   : data_master_rdata[31:0];
+    assign core_data_ready =
+        ENABLE_CACHES ? (data_cache_ready && !coherence_active_q) :
+        data_request_is_peripheral ? data_apb_ready : data_master_ready;
+    assign core_data_error =
+        ENABLE_CACHES ? (data_cache_error && !coherence_active_q) :
+        data_request_is_peripheral ? data_apb_error : data_master_error;
 
     assign data_burst_rdata =
         data_mem_is_apb ? data_apb_rdata : data_master_rdata;
@@ -648,7 +673,10 @@ module cortex_m3_soc (
         end
     end
 
-    cortex_m3_core cpu (
+    cortex_m3_core #(
+        .ENABLE_MPU(ENABLE_MPU),
+        .ENABLE_DEBUG(ENABLE_DEBUG)
+    ) cpu (
         .clk(clk),
         .reset_n(reset_n),
         .instr_req(core_instr_req),
@@ -690,6 +718,7 @@ module cortex_m3_soc (
         .lockup(lockup),
         .fault(fault),
         .core_halted(core_halted),
+        .program_counter(program_counter),
         .core_retired(core_retired),
         .core_reg_ready(core_reg_ready),
         .core_reg_read_data(core_reg_read_data),
@@ -713,90 +742,135 @@ module cortex_m3_soc (
         .dcache_enable(core_dcache_enable)
     );
 
-    m3_debug_unit debug_unit (
-        .clk(clk),
-        .reset_n(reset_n),
-        .paddr(normalized_debug_paddr),
-        .pwdata(debug_apb_pwdata),
-        .psel(debug_apb_psel && debug_coredebug_target),
-        .penable(debug_apb_penable),
-        .pwrite(debug_apb_pwrite),
-        .pstrb(debug_apb_pstrb),
-        .pready(debug_unit_pready),
-        .prdata(debug_unit_prdata),
-        .pslverr(debug_unit_pslverr),
-        .core_halted(core_halted),
-        .core_lockup(lockup),
-        .core_sleep(sleep),
-        .core_retire(core_retired),
-        .core_reg_ready(core_reg_ready),
-        .core_reg_data(core_reg_read_data),
-        .debug_event_valid(core_debug_event_valid),
-        .halt_request(debug_halt_request),
-        .resume_request(debug_resume_request),
-        .step_request(debug_step_request),
-        .reg_access_valid(debug_reg_access_valid),
-        .reg_access_write(debug_reg_access_write),
-        .reg_selector(debug_reg_selector),
-        .reg_write_data(debug_reg_write_data),
-        .debug_enable(debug_enable),
-        .trace_enable(debug_trace_enable),
-        .monitor_enable(),
-        .monitor_pending(),
-        .monitor_step(),
-        .monitor_request(),
-        .vector_catch(debug_vector_catch)
-    );
+    generate
+        if (ENABLE_DEBUG) begin : g_debug
+            m3_debug_unit debug_unit (
+                .clk(clk),
+                .reset_n(reset_n),
+                .paddr(normalized_debug_paddr),
+                .pwdata(debug_apb_pwdata),
+                .psel(debug_apb_psel && debug_coredebug_target),
+                .penable(debug_apb_penable),
+                .pwrite(debug_apb_pwrite),
+                .pstrb(debug_apb_pstrb),
+                .pready(debug_unit_pready),
+                .prdata(debug_unit_prdata),
+                .pslverr(debug_unit_pslverr),
+                .core_halted(core_halted),
+                .core_lockup(lockup),
+                .core_sleep(sleep),
+                .core_retire(core_retired),
+                .core_reg_ready(core_reg_ready),
+                .core_reg_data(core_reg_read_data),
+                .debug_event_valid(core_debug_event_valid),
+                .halt_request(debug_halt_request),
+                .resume_request(debug_resume_request),
+                .step_request(debug_step_request),
+                .reg_access_valid(debug_reg_access_valid),
+                .reg_access_write(debug_reg_access_write),
+                .reg_selector(debug_reg_selector),
+                .reg_write_data(debug_reg_write_data),
+                .debug_enable(debug_enable),
+                .trace_enable(debug_trace_enable),
+                .monitor_enable(),
+                .monitor_pending(),
+                .monitor_step(),
+                .monitor_request(),
+                .vector_catch(debug_vector_catch)
+            );
 
-    m3_swj_dp debug_transport (
-        .clk(clk),
-        .reset_n(reset_n),
-        .swclk(swclk),
-        .swdio(swdio),
-        .tck(tck),
-        .tms(tms),
-        .tdi(tdi),
-        .tdo(tdo),
-        .m_apb_psel(dap_apb_psel),
-        .m_apb_penable(dap_apb_penable),
-        .m_apb_pwrite(dap_apb_pwrite),
-        .m_apb_paddr(dap_apb_paddr),
-        .m_apb_pwdata(dap_apb_pwdata),
-        .m_apb_pstrb(dap_apb_pstrb),
-        .m_apb_pready(dap_apb_pready),
-        .m_apb_prdata(dap_apb_prdata),
-        .m_apb_pslverr(dap_apb_pslverr),
-        .ap_busy(dap_ap_busy)
-    );
+            m3_swj_dp debug_transport (
+                .clk(clk),
+                .reset_n(reset_n),
+                .swclk(swclk),
+                .swdio(swdio),
+                .tck(tck),
+                .tms(tms),
+                .tdi(tdi),
+                .tdo(tdo),
+                .m_apb_psel(dap_apb_psel),
+                .m_apb_penable(dap_apb_penable),
+                .m_apb_pwrite(dap_apb_pwrite),
+                .m_apb_paddr(dap_apb_paddr),
+                .m_apb_pwdata(dap_apb_pwdata),
+                .m_apb_pstrb(dap_apb_pstrb),
+                .m_apb_pready(dap_apb_pready),
+                .m_apb_prdata(dap_apb_prdata),
+                .m_apb_pslverr(dap_apb_pslverr),
+                .ap_busy(dap_ap_busy)
+            );
+        end else begin : g_no_debug
+            assign debug_halt_request = 1'b0;
+            assign debug_resume_request = 1'b0;
+            assign debug_step_request = 1'b0;
+            assign debug_reg_access_valid = 1'b0;
+            assign debug_reg_access_write = 1'b0;
+            assign debug_reg_selector = 7'b0;
+            assign debug_reg_write_data = 32'b0;
+            assign debug_enable = 1'b0;
+            assign debug_trace_enable = 1'b0;
+            assign debug_vector_catch = 11'b0;
+            assign debug_unit_pready = 1'b0;
+            assign debug_unit_prdata = 32'b0;
+            assign debug_unit_pslverr = 1'b0;
+            assign dap_apb_psel = 1'b0;
+            assign dap_apb_penable = 1'b0;
+            assign dap_apb_pwrite = 1'b0;
+            assign dap_apb_paddr = 32'b0;
+            assign dap_apb_pwdata = 32'b0;
+            assign dap_apb_pstrb = 4'b0;
+            assign dap_ap_busy = 1'b0;
+            assign tdo = 1'b0;
+        end
+    endgenerate
 
-    m3_instruction_cache instruction_cache (
-        .clk(clk),
-        .reset_n(reset_n),
-        .cache_enable(core_icache_enable),
-        .maint_req(instr_maint_req_q),
-        .maint_op(M3_MAINT_INVALIDATE),
-        .maint_all(1'b0),
-        .maint_addr(coherence_addr_q),
-        .maint_ready(instr_maint_ready),
-        .maint_error(instr_maint_error),
-        .cpu_req(instr_cpu_req),
-        .cpu_addr(core_instr_addr),
-        .cpu_cacheable(instr_cacheable),
-        .cpu_rdata(instr_cpu_rdata),
-        .cpu_ready(instr_cache_ready),
-        .cpu_error(instr_cache_error),
-        .burst_req(instr_burst_req),
-        .burst_addr(instr_burst_addr),
-        .burst_we(instr_burst_we),
-        .burst_len(instr_burst_len),
-        .burst_wdata(instr_burst_wdata),
-        .burst_wstrb(instr_burst_wstrb),
-        .burst_rdata(instr_burst_rdata),
-        .burst_ready(instr_burst_ready),
-        .burst_error(instr_burst_error),
-        .hit_count(),
-        .miss_count()
-    );
+    generate
+        if (ENABLE_CACHES) begin : g_instruction_cache
+            m3_instruction_cache instruction_cache (
+                .clk(clk),
+                .reset_n(reset_n),
+                .cache_enable(core_icache_enable),
+                .maint_req(instr_maint_req_q),
+                .maint_op(M3_MAINT_INVALIDATE),
+                .maint_all(1'b0),
+                .maint_addr(coherence_addr_q),
+                .maint_ready(instr_maint_ready),
+                .maint_error(instr_maint_error),
+                .cpu_req(instr_cpu_req),
+                .cpu_addr(core_instr_addr),
+                .cpu_cacheable(instr_cacheable),
+                .cpu_rdata(instr_cpu_rdata),
+                .cpu_ready(instr_cache_ready),
+                .cpu_error(instr_cache_error),
+                .burst_req(instr_burst_req),
+                .burst_addr(instr_burst_addr),
+                .burst_we(instr_burst_we),
+                .burst_len(instr_burst_len),
+                .burst_wdata(instr_burst_wdata),
+                .burst_wstrb(instr_burst_wstrb),
+                .burst_rdata(instr_burst_rdata),
+                .burst_ready(instr_burst_ready),
+                .burst_error(instr_burst_error),
+                .hit_count(),
+                .miss_count()
+            );
+        end else begin : g_no_instruction_cache
+            assign instr_burst_req = core_instr_req;
+            // The fetch unit requests halfwords and selects the correct
+            // halfword from the returned word. The AXI master only accepts
+            // word-aligned commands, so align the physical fetch address.
+            assign instr_burst_addr = {core_instr_addr[31:2], 2'b00};
+            assign instr_burst_we = 1'b0;
+            assign instr_burst_len = 4'b0;
+            assign instr_burst_wdata = 128'b0;
+            assign instr_burst_wstrb = 16'b0;
+            assign instr_cpu_rdata = 32'b0;
+            assign instr_cache_ready = 1'b0;
+            assign instr_cache_error = 1'b0;
+            assign instr_maint_ready = 1'b0;
+            assign instr_maint_error = 1'b0;
+        end
+    endgenerate
 
     m3_axi4_burst_master instruction_axi (
         .clk(clk),
@@ -843,38 +917,55 @@ module cortex_m3_soc (
         .m_axi_rready(m_axi_i_rready)
     );
 
-    m3_data_cache data_cache (
-        .clk(clk),
-        .reset_n(reset_n),
-        .cache_enable(core_dcache_enable),
-        .write_policy(data_write_policy),
-        .maint_req(data_maint_req_q),
-        .maint_op(M3_MAINT_CLEAN),
-        .maint_all(1'b0),
-        .maint_addr(coherence_addr_q),
-        .maint_ready(data_maint_ready),
-        .maint_error(data_maint_error),
-        .cpu_req(data_cpu_req),
-        .cpu_addr(core_data_addr),
-        .cpu_we(core_data_we),
-        .cpu_wdata(core_data_wdata),
-        .cpu_wstrb(core_data_wstrb),
-        .cpu_cacheable(data_cacheable && !data_request_is_peripheral),
-        .cpu_rdata(data_cpu_rdata),
-        .cpu_ready(data_cache_ready),
-        .cpu_error(data_cache_error),
-        .burst_req(data_burst_req),
-        .burst_addr(data_burst_addr),
-        .burst_we(data_burst_we),
-        .burst_len(data_burst_len),
-        .burst_wdata(data_burst_wdata),
-        .burst_wstrb(data_burst_wstrb),
-        .burst_rdata(data_burst_rdata),
-        .burst_ready(data_burst_ready),
-        .burst_error(data_burst_error),
-        .hit_count(),
-        .miss_count()
-    );
+    generate
+        if (ENABLE_CACHES) begin : g_data_cache
+            m3_data_cache data_cache (
+                .clk(clk),
+                .reset_n(reset_n),
+                .cache_enable(core_dcache_enable),
+                .write_policy(data_write_policy),
+                .maint_req(data_maint_req_q),
+                .maint_op(M3_MAINT_CLEAN),
+                .maint_all(1'b0),
+                .maint_addr(coherence_addr_q),
+                .maint_ready(data_maint_ready),
+                .maint_error(data_maint_error),
+                .cpu_req(data_cpu_req),
+                .cpu_addr(core_data_addr),
+                .cpu_we(core_data_we),
+                .cpu_wdata(core_data_wdata),
+                .cpu_wstrb(core_data_wstrb),
+                .cpu_cacheable(data_cacheable && !data_request_is_peripheral),
+                .cpu_rdata(data_cpu_rdata),
+                .cpu_ready(data_cache_ready),
+                .cpu_error(data_cache_error),
+                .burst_req(data_burst_req),
+                .burst_addr(data_burst_addr),
+                .burst_we(data_burst_we),
+                .burst_len(data_burst_len),
+                .burst_wdata(data_burst_wdata),
+                .burst_wstrb(data_burst_wstrb),
+                .burst_rdata(data_burst_rdata),
+                .burst_ready(data_burst_ready),
+                .burst_error(data_burst_error),
+                .hit_count(),
+                .miss_count()
+            );
+        end else begin : g_no_data_cache
+            assign data_burst_req =
+                core_data_req && !data_request_is_peripheral;
+            assign data_burst_addr = core_data_addr;
+            assign data_burst_we = core_data_we;
+            assign data_burst_len = 4'b0;
+            assign data_burst_wdata = {96'b0, core_data_wdata};
+            assign data_burst_wstrb = {12'b0, core_data_wstrb};
+            assign data_cpu_rdata = 32'b0;
+            assign data_cache_ready = 1'b0;
+            assign data_cache_error = 1'b0;
+            assign data_maint_ready = 1'b0;
+            assign data_maint_error = 1'b0;
+        end
+    endgenerate
 
     m3_axi4_burst_master data_axi (
         .clk(clk),
@@ -921,28 +1012,55 @@ module cortex_m3_soc (
         .m_axi_rready(data_axi_rready)
     );
 
-    m3_apb_burst_adapter peripheral_apb (
-        .clk(clk),
-        .reset_n(reset_n),
-        .burst_req(data_to_apb),
-        .burst_addr(data_burst_addr),
-        .burst_we(data_burst_we),
-        .burst_len(data_burst_len),
-        .burst_wdata(data_burst_wdata),
-        .burst_wstrb(data_burst_wstrb),
-        .burst_rdata(data_apb_rdata),
-        .burst_ready(data_apb_ready),
-        .burst_error(data_apb_error),
-        .m_apb_psel(peripheral_apb_psel),
-        .m_apb_penable(peripheral_apb_penable),
-        .m_apb_pwrite(peripheral_apb_pwrite),
-        .m_apb_paddr(peripheral_apb_paddr),
-        .m_apb_pwdata(peripheral_apb_pwdata),
-        .m_apb_pstrb(peripheral_apb_pstrb),
-        .m_apb_pready(peripheral_apb_pready),
-        .m_apb_prdata(peripheral_apb_prdata),
-        .m_apb_pslverr(peripheral_apb_pslverr)
-    );
+    generate
+        if (ENABLE_CACHES) begin : g_peripheral_burst
+            m3_apb_burst_adapter peripheral_apb (
+                .clk(clk),
+                .reset_n(reset_n),
+                .burst_req(data_to_apb),
+                .burst_addr(data_burst_addr),
+                .burst_we(data_burst_we),
+                .burst_len(data_burst_len),
+                .burst_wdata(data_burst_wdata),
+                .burst_wstrb(data_burst_wstrb),
+                .burst_rdata(data_apb_rdata),
+                .burst_ready(data_apb_ready),
+                .burst_error(data_apb_error),
+                .m_apb_psel(peripheral_apb_psel),
+                .m_apb_penable(peripheral_apb_penable),
+                .m_apb_pwrite(peripheral_apb_pwrite),
+                .m_apb_paddr(peripheral_apb_paddr),
+                .m_apb_pwdata(peripheral_apb_pwdata),
+                .m_apb_pstrb(peripheral_apb_pstrb),
+                .m_apb_pready(peripheral_apb_pready),
+                .m_apb_prdata(peripheral_apb_prdata),
+                .m_apb_pslverr(peripheral_apb_pslverr)
+            );
+        end else begin : g_peripheral_direct
+            m3_apb_bridge peripheral_apb (
+                .clk(clk),
+                .reset_n(reset_n),
+                .cpu_req(core_data_req && data_request_is_peripheral),
+                .cpu_addr(core_data_addr),
+                .cpu_we(core_data_we),
+                .cpu_wdata(core_data_wdata),
+                .cpu_wstrb(core_data_wstrb),
+                .cpu_rdata(data_apb_rdata[31:0]),
+                .cpu_ready(data_apb_ready),
+                .cpu_error(data_apb_error),
+                .m_apb_psel(peripheral_apb_psel),
+                .m_apb_penable(peripheral_apb_penable),
+                .m_apb_pwrite(peripheral_apb_pwrite),
+                .m_apb_paddr(peripheral_apb_paddr),
+                .m_apb_pwdata(peripheral_apb_pwdata),
+                .m_apb_pstrb(peripheral_apb_pstrb),
+                .m_apb_pready(peripheral_apb_pready),
+                .m_apb_prdata(peripheral_apb_prdata),
+                .m_apb_pslverr(peripheral_apb_pslverr)
+            );
+            assign data_apb_rdata[127:32] = 96'b0;
+        end
+    endgenerate
 
     // APB decode. The UART owns only 0xE0041000-0xE0041FFF; all other
     // peripheral-aperture traffic remains visible on the external APB pins.

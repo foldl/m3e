@@ -372,8 +372,8 @@ module tb_m3_soc_wb_sram;
                 $display("TRACE data addr=%08h we=%b ready=%b err=%b policy=%b cacheable=%b dcstate=%0d dirty=%b active=%b",
                          address, write_enable, dut.data_cache_ready,
                          dut.data_cache_error, dut.data_write_policy,
-                         dut.data_cacheable, dut.data_cache.state_q,
-                         |dut.data_cache.dirty_q,
+                         dut.data_cacheable, dut.g_data_cache.data_cache.state_q,
+                         |dut.g_data_cache.data_cache.dirty_q,
                          dut.coherence_active_q);
             @(negedge clk);
             force dut.core_data_req = 1'b0;
@@ -524,7 +524,7 @@ module tb_m3_soc_wb_sram;
             $display("FAIL: SRAM write-back write hit error");
             failures = failures + 1;
         end
-        if (!(|dut.data_cache.dirty_q)) begin
+        if (!(|dut.g_data_cache.data_cache.dirty_q)) begin
             $display("FAIL: SRAM write hit did not leave a dirty line");
             failures = failures + 1;
         end
@@ -534,7 +534,8 @@ module tb_m3_soc_wb_sram;
                      shared_memory.memory[32'h0000_0001],
                      shared_memory.memory[32'h0000_0002],
                      shared_memory.memory[32'h0000_0003],
-                     dut.coherence_active_q, |dut.data_cache.dirty_q);
+                     dut.coherence_active_q,
+                     |dut.g_data_cache.data_cache.dirty_q);
         if ((shared_memory.memory[32'h0000_0000] !== 8'h00) ||
             (shared_memory.memory[32'h0000_0001] !== 8'h00) ||
             (shared_memory.memory[32'h0000_0002] !== 8'h00) ||
@@ -551,7 +552,7 @@ module tb_m3_soc_wb_sram;
             $display("FAIL: SRAM clean did not write back CAFEBABE");
             failures = failures + 1;
         end
-        if (|dut.data_cache.dirty_q) begin
+        if (|dut.g_data_cache.data_cache.dirty_q) begin
             $display("FAIL: SRAM line remained dirty after clean");
             failures = failures + 1;
         end
@@ -627,7 +628,7 @@ module tb_m3_soc_wb_sram;
             failures = failures + 1;
         end
         wait_for_coherence;
-        if (|dut.data_cache.dirty_q) begin
+        if (|dut.g_data_cache.data_cache.dirty_q) begin
             $display("FAIL: explicit SRAM WT region left dirty data");
             failures = failures + 1;
         end

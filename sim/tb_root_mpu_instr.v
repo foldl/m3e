@@ -140,9 +140,9 @@ module tb_root_mpu_instr;
                 $display("INFO: pc=%08h fetch=%08h ifault=%b enabled=%b base0=%08h attr0=%08h exception=%0d",
                          dut.instruction_pc, dut.fetch_instr_addr,
                          dut.mpu_instruction_fault,
-                         dut.memory_protection_unit.enable_q,
-                         dut.memory_protection_unit.base_q[0],
-                         dut.memory_protection_unit.attr_q[0],
+                         dut.g_mpu.memory_protection_unit.enable_q,
+                         dut.g_mpu.memory_protection_unit.base_q[0],
+                         dut.g_mpu.memory_protection_unit.attr_q[0],
                          dut.current_exception);
                 if (dut.regfile.r7_q !== 32'h0000_0055) begin
                     $display("FAIL: instruction-fault handler marker=%08h",

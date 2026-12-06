@@ -325,7 +325,7 @@ module tb_m3_soc_cpu_peripherals;
                     $display("FAIL: UART APB address escaped to external pins");
                     failures = failures + 1;
                 end
-                if ((|dut.data_cache.valid_q) != 1'b0) begin
+                if ((|dut.g_data_cache.data_cache.valid_q) != 1'b0) begin
                     $display("FAIL: device access allocated a D-cache line");
                     failures = failures + 1;
                 end

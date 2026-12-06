@@ -1,0 +1,49 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW2A-18C" pn="GW2A-LV18PG256C8/I7">gw2a18c-011</Device>
+    <FileList>
+        <File path="../../rtl/cortex_m3_core.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/cortex_m3_soc.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_address_unit.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_alu.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_bus_controller.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_decoder.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_divider.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_fetch_unit.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_it_state.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_multiplier.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_psr.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/core/m3_regfile.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_apb_bridge.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_apb_burst_adapter.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_axi4lite_master.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_axi4_burst_master.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_axi4_register_slave.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/cache/m3_data_cache.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/cache/m3_instruction_cache.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_debug_unit.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_dwt.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_fpb.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_mem_ap.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_swj_dp.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_system_debug.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/debug/m3_trace_unit.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/memory/m3_mpu.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/peripherals/m3_gpio.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/peripherals/m3_qspi.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/peripherals/m3_uart.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/subsystem/m3_exception_arbiter.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/subsystem/m3_nvic.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/subsystem/m3_scb.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/subsystem/m3_scs.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/subsystem/m3_systick.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/memory/m3_axi_dual_port_ram.v" type="file.verilog" enable="1"/>
+        <File path="src/m3_axi_ram_storage_gowin.v" type="file.verilog" enable="1"/>
+        <File path="src/m3e_top.v" type="file.verilog" enable="1"/>
+        <File path="src/m3e.cst" type="file.cst" enable="1"/>
+        <File path="src/m3e.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>

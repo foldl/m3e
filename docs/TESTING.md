@@ -10,6 +10,9 @@ sudo apt-get update
 sudo apt-get install iverilog make
 ```
 
+The C SDK path additionally requires GNU Arm Embedded GCC, Python 3, and a
+CMSIS `Include` directory containing `core_cm3.h`.
+
 No FPGA toolchain is required. The ignored local `runtime/` directory is not
 used by the build or test contract.
 
@@ -21,6 +24,7 @@ From a Bash or WSL shell at the repository root:
 make test-unit
 make test-smoke
 make test-regression
+make test-sdk CMSIS_DIR="$CMSIS_DIR"
 make test
 make lint
 ```
@@ -32,6 +36,7 @@ The Make targets map to:
 | `test-unit` | `bash scripts/run_unit_tests.sh` | Directed leaf and subsystem benches |
 | `test-smoke` | `bash scripts/run_tests.sh` | Bounded `tb_cortex_m3_core` smoke run |
 | `test-regression` | `bash scripts/run_regression.sh` | Full directed integration and program list |
+| `test-sdk` | `bash scripts/test_sdk.sh` | Builds C Hello World and boots it in the Tang SoC |
 | `test` | all three target groups | Unit, smoke, and regression |
 | `lint` | `bash scripts/lint_rtl.sh` | Warning-enabled syntax/elaboration plus explicit core/SoC roots |
 

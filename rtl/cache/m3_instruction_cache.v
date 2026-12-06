@@ -56,6 +56,7 @@ module m3_instruction_cache #(
     localparam [2:0] CACHE_RESPOND    = 3'd3;
     localparam [2:0] CACHE_MAINT      = 3'd4;
     localparam [2:0] CACHE_MAINT_RESP = 3'd5;
+    localparam [2:0] CACHE_FILL_WRITE = 3'd6;
 
     reg [2:0]  state_q;
     reg [31:0] request_addr_q;
@@ -66,6 +67,8 @@ module m3_instruction_cache #(
     reg        fill_way_q;
     reg [TAG_BITS-1:0] fill_tag_q;
     reg [31:0] fill_line_addr_q;
+    reg [127:0] fill_data_q;
+    reg [1:0]  fill_word_q;
 
     reg [31:0] response_data_q;
     reg        response_error_q;
@@ -77,6 +80,7 @@ module m3_instruction_cache #(
     reg        maint_error_q;
     reg        maint_sent_q;
 
+    (* ram_style = "distributed" *)
     reg [31:0] data_q [0:(TOTAL_LINES * 4)-1];
     reg [TAG_BITS-1:0] tag_q [0:TOTAL_LINES-1];
     reg [TOTAL_LINES-1:0] valid_q;
@@ -115,9 +119,35 @@ module m3_instruction_cache #(
         valid_q[NUM_SETS + maint_set] &&
         (tag_q[NUM_SETS + maint_set] == maint_tag);
 
+    // A single full-word write port lets FPGA synthesis infer LUTRAM for the
+    // cache data array instead of dissolving it into thousands of flip-flops.
+    reg        data_write_enable;
+    reg [INDEX_BITS:0] data_write_line;
+    reg [1:0]  data_write_word;
+    reg [31:0] data_write_data;
+
+    always @* begin
+        data_write_enable = 1'b0;
+        data_write_line   = {(INDEX_BITS+1){1'b0}};
+        data_write_word   = 2'b00;
+        data_write_data   = 32'b0;
+        if (state_q == CACHE_FILL_WRITE) begin
+            data_write_enable = 1'b1;
+            data_write_line = fill_way_q * NUM_SETS + fill_set_q;
+            data_write_word = fill_word_q;
+            data_write_data =
+                fill_data_q[(fill_word_q * 32) +: 32];
+        end
+    end
+
+    always @(posedge clk) begin
+        if (data_write_enable)
+            data_q[data_write_line * 4 + data_write_word]
+                <= data_write_data;
+    end
+
     integer reset_index;
     integer set_index;
-    integer word_index;
 
     always @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
@@ -129,6 +159,8 @@ module m3_instruction_cache #(
             fill_way_q        <= 1'b0;
             fill_tag_q        <= {TAG_BITS{1'b0}};
             fill_line_addr_q  <= 32'b0;
+            fill_data_q       <= 128'b0;
+            fill_word_q       <= 2'b00;
             response_data_q   <= 32'b0;
             response_error_q  <= 1'b0;
             response_sent_q   <= 1'b0;
@@ -234,27 +266,31 @@ module m3_instruction_cache #(
                         response_error_q <= 1'b1;
                         state_q <= CACHE_RESPOND;
                     end else if (burst_ready) begin
-                        for (word_index = 0; word_index < 4;
-                             word_index = word_index + 1) begin
-                            data_q[(fill_way_q * NUM_SETS + fill_set_q) * 4 +
-                                   word_index] <=
-                                burst_rdata[(word_index * 32) +: 32];
-                        end
+                        fill_data_q <= burst_rdata;
+                        fill_word_q <= 2'd0;
+                        state_q <= CACHE_FILL_WRITE;
+                    end else begin
+                        burst_req <= 1'b1;
+                    end
+                end
+
+                CACHE_FILL_WRITE: begin
+                    if (fill_word_q == 2'd3) begin
                         tag_q[fill_way_q * NUM_SETS + fill_set_q] <=
                             fill_tag_q;
                         valid_q[fill_way_q * NUM_SETS + fill_set_q] <= 1'b1;
                         lru_q[fill_set_q] <= ~fill_way_q;
                         case (request_word_q)
-                            2'd0: response_data_q <= burst_rdata[31:0];
-                            2'd1: response_data_q <= burst_rdata[63:32];
-                            2'd2: response_data_q <= burst_rdata[95:64];
+                            2'd0: response_data_q <= fill_data_q[31:0];
+                            2'd1: response_data_q <= fill_data_q[63:32];
+                            2'd2: response_data_q <= fill_data_q[95:64];
                             default:
-                                response_data_q <= burst_rdata[127:96];
+                                response_data_q <= fill_data_q[127:96];
                         endcase
                         response_error_q <= 1'b0;
                         state_q <= CACHE_RESPOND;
                     end else begin
-                        burst_req <= 1'b1;
+                        fill_word_q <= fill_word_q + 2'd1;
                     end
                 end
 

@@ -51,10 +51,64 @@ interfaces, [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for the exact
 supported/limited boundary, and [docs/M3E-4_PLAN.md](docs/M3E-4_PLAN.md) for
 the current delivery record.
 
+## Tang-20K FPGA Build
+
+The [Tang-20K project](synth/tang-20k/README.md) targets the Gowin
+`GW2A-LV18PG256C8/I7`. It uses a resource-reduced M3E profile with the CPU,
+NVIC, SysTick, AXI/APB fabric, UART, QSPI, and GPIO enabled. Caches, MPU, and
+debug/trace logic are omitted to fit the 20K device.
+
+The board runs at 27 MHz. Build the firmware through WSL:
+
+```powershell
+$env:CMSIS_DIR = "<CMSIS>\Include"
+.\synth\tang-20k\build_firmware.ps1
+```
+
+The project includes its Gowin pin constraints, timing constraints, firmware
+image, board top, and UART simulation flow. See the
+[Tang-20K guide](synth/tang-20k/README.md) for synthesis, simulation, and
+programming details.
+
+## Zynq-7020 FPGA Build
+
+The [Zynq-7020 project](synth/z7020/README.md) targets
+`xc7z020clg484-2` and runs the M3E SoC in programmable logic. It does not use
+the Zynq processing system.
+
+- M19 is a 40 MHz input. A divide-by-two stage supplies the 20 MHz internal
+  system clock; the 40 MHz configuration does not close timing.
+- UART uses TX `H15` and RX `J15` at 115200 8N1.
+- QSPI uses `G21`, `J21`, `M21`, `H22`, `J22`, and `K21`.
+- SWD uses `M22` and `N22`.
+- Logic-analyzer inputs D7-D0 map to program-counter bits 7-0 on `P21`,
+  `R21`, `R20`, `G20`, `H20`, `J20`, `K19`, and `N20`.
+- The GPIO controller is present, but no external GPIO pads are assigned
+  because no board GPIO pin map is currently provided.
+
+The AXI RAM wrapper under `rtl/` is vendor-neutral. The Zynq build selects the
+XPM storage backend in `synth/z7020/src/m3_axi_ram_storage_xpm.v`; simulation
+and portable targets use `rtl/memory/m3_axi_ram_storage_portable.v`.
+
+Build the Zynq firmware through WSL:
+
+```powershell
+$env:CMSIS_DIR = "<CMSIS>\Include"
+.\synth\z7020\build_firmware.ps1
+```
+
+The project includes the Vivado regression and implementation flow. COM4 has
+been verified at 115200 8N1, and the current implementation closes timing with
+WNS `+13.119 ns`. The hardware flow loads the bitstream into volatile FPGA
+configuration RAM through JTAG; it does not program QSPI flash. See the
+[Zynq-7020 guide](synth/z7020/README.md) for all commands and pin details.
+
 ## Requirements
 
 - Icarus Verilog 12 or later, including `vvp`
 - Bash and `make` for the test scripts
+- GNU Arm Embedded GCC for building C applications
+- A CMSIS `Include` directory containing `core_cm3.h`
 
 On Windows, the easiest setup used by this repository is Ubuntu under WSL:
 
@@ -74,11 +128,14 @@ From a Bash or WSL shell at the repository root:
 make test-unit
 make test-smoke
 make test-regression
+make test-sdk CMSIS_DIR="$CMSIS_DIR"
 make test
 make lint
 ```
 
-`make test-unit` runs directed leaf and subsystem tests. `make test-smoke`
+`make test-unit` runs directed leaf and subsystem tests. `make test-sdk`
+builds the C Hello World application and boots the generated image in the
+cycle-level Tang SoC simulation. `make test-smoke`
 runs the bounded core smoke simulation. `make test-regression` runs the full
 directed integration list, including cache, burst-AXI, MemManage, DWT/FPB/trace,
 SWJ-DP/MEM-AP, cached SoC, write-back, and coherence benches. `make test` runs
@@ -107,9 +164,12 @@ failure. Direct commands for focused benches are listed in
 | `rtl/debug/` | CoreDebug, DWT, FPB, trace, SWJ-DP, and MEM-AP |
 | `rtl/bus/` | full AXI4 burst, AXI4-Lite, and APB adapters |
 | `rtl/peripherals/` | FIFO UART, QSPI controller, and 32-pad GPIO |
+| `sdk/` | CMSIS-based C runtime, startup, linker script, and drivers |
+| `examples/` | Bare-metal applications built against the common SDK |
 | `sim/` | unit, protocol, and program-level testbenches |
 | `scripts/` | simulation runners and regression lists |
-| `synth/tang-prime/` | Gowin GW2A-18C FPGA top, 64 KiB RAM, and build script |
+| `synth/tang-20k/` | Resource-reduced Gowin GW2A-18C FPGA top and board build |
+| `synth/z7020/` | Zynq-7020 XPM RAM backend, Vivado build, programming, and UART checks |
 
 ## Design Policy
 
@@ -122,10 +182,18 @@ maintenance-based coherence, not a multi-master protocol.
 
 True remaining limits include DebugMonitor exception delivery, commercial
 ETM/ITM/TPIU packet protocols, multi-ID/multi-outstanding AXI/interleaving,
-full AP bank/CSW behavior, and integrated reset-catch retention. The Tang
-Prime GW2A-18C project under `synth/tang-prime/` provides the FPGA memory
-wrapper, board top, and Gowin build flow; physical pin locations remain
-user-supplied. The detailed boundaries are in
+full AP bank/CSW behavior, and integrated reset-catch retention. The
+Tang-20K and Zynq-7020 projects under `synth/` provide their board tops,
+vendor-specific memory backends, pin constraints, and FPGA build flows. The
+detailed architectural boundaries are in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
 [docs/DAP_NOTES.md](docs/DAP_NOTES.md), and
 [docs/DEBUG_NOTES.md](docs/DEBUG_NOTES.md).
+
+## License
+
+All source code in this repository is licensed under the MIT License.
+
+The ARM architecture and technical reference manuals under `docs/` are
+third-party copyrighted documentation. They are not relicensed under MIT and
+remain subject to ARM's copyright and usage terms.

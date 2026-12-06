@@ -28,12 +28,13 @@ module m3_fetch_unit (
     output reg         instruction_is_32bit,
     output reg         fetch_error
 );
-    localparam [1:0] FETCH_IDLE      = 2'd0;
-    localparam [1:0] FETCH_FIRST     = 2'd1;
-    localparam [1:0] FETCH_SECOND    = 2'd2;
-    localparam [1:0] FETCH_PRESENT   = 2'd3;
+    localparam [2:0] FETCH_IDLE      = 3'd0;
+    localparam [2:0] FETCH_FIRST     = 3'd1;
+    localparam [2:0] FETCH_GAP       = 3'd2;
+    localparam [2:0] FETCH_SECOND    = 3'd3;
+    localparam [2:0] FETCH_PRESENT   = 3'd4;
 
-    reg [1:0]  state_q;
+    reg [2:0]  state_q;
     reg [31:0] request_pc_q;
     reg [15:0] first_halfword_q;
     reg        first_is_32bit_q;
@@ -104,8 +105,11 @@ module m3_fetch_unit (
                         if (is_thumb32_prefix(selected_halfword)) begin
                             // The second halfword is always the next halfword
                             // address, including across a word boundary.
+                            // Pass through a request-low gap so the AXI command
+                            // sees at least one request-low cycle before the
+                            // second halfword request is issued.
                             request_pc_q <= request_pc_q + 32'd2;
-                            state_q      <= FETCH_SECOND;
+                            state_q      <= FETCH_GAP;
                         end else begin
                             instruction_hw1 <= selected_halfword;
                             instruction_hw2 <= 16'b0;
@@ -114,6 +118,13 @@ module m3_fetch_unit (
                             state_q <= FETCH_PRESENT;
                         end
                     end
+                end
+
+                FETCH_GAP: begin
+                    // One complete cycle with instr_req low lets the
+                    // burst-master request/ready protocol observe the
+                    // boundary between the two halfwords.
+                    state_q <= FETCH_SECOND;
                 end
 
                 FETCH_SECOND: begin

@@ -64,6 +64,7 @@ module m3_data_cache #(
     localparam [3:0] CACHE_MAINT_WB    = 4'd7;
     localparam [3:0] CACHE_MAINT_DONE  = 4'd8;
     localparam [3:0] CACHE_MAINT_RESP  = 4'd9;
+    localparam [3:0] CACHE_FILL_WRITE  = 4'd10;
 
     reg [3:0]  state_q;
     reg [31:0] request_addr_q;
@@ -81,6 +82,8 @@ module m3_data_cache #(
     reg        fill_way_q;
     reg [TAG_BITS-1:0] fill_tag_q;
     reg [31:0] fill_line_addr_q;
+    reg [127:0] fill_data_q;
+    reg [1:0]  fill_word_q;
 
     reg [31:0] response_data_q;
     reg        response_error_q;
@@ -96,6 +99,9 @@ module m3_data_cache #(
     reg        maint_sent_q;
     integer    maint_scan_line_q;
 
+    // Distributed RAM keeps this small metadata cache in LUTRAM rather than
+    // flattening 128 data words into 4096 flip-flops on FPGA targets.
+    (* ram_style = "distributed" *)
     reg [31:0] data_q [0:(TOTAL_LINES * 4)-1];
     reg [TAG_BITS-1:0] tag_q [0:TOTAL_LINES-1];
     reg [TOTAL_LINES-1:0] valid_q;
@@ -131,9 +137,81 @@ module m3_data_cache #(
         (valid_q[maint_scan_line_q] && maint_line_in_target_set &&
          (tag_q[maint_scan_line_q] == maint_tag_q));
 
+    // One full-word write port keeps the data array inferable as RAM. A write
+    // with byte strobes reads the old word and merges the selected bytes here.
+    reg        data_write_enable;
+    reg [INDEX_BITS:0] data_write_line;
+    reg [1:0]  data_write_word;
+    reg [31:0] data_write_data;
+
+    always @* begin
+        data_write_enable = 1'b0;
+        data_write_line   = {(INDEX_BITS+1){1'b0}};
+        data_write_word   = 2'b00;
+        data_write_data   = 32'b0;
+
+        if ((state_q == CACHE_IDLE) && !maint_req && cpu_req &&
+            cpu_we && request_hit && write_policy) begin
+            data_write_enable = 1'b1;
+            data_write_line =
+                (request_hit_way ? NUM_SETS : 0) + request_set;
+            data_write_word = request_word;
+            data_write_data =
+                data_q[data_write_line * 4 + data_write_word];
+            if (cpu_wstrb[0])
+                data_write_data[7:0] = cpu_wdata[7:0];
+            if (cpu_wstrb[1])
+                data_write_data[15:8] = cpu_wdata[15:8];
+            if (cpu_wstrb[2])
+                data_write_data[23:16] = cpu_wdata[23:16];
+            if (cpu_wstrb[3])
+                data_write_data[31:24] = cpu_wdata[31:24];
+        end else if ((state_q == CACHE_DIRECT) && burst_ready &&
+                     !burst_error && request_we_q && request_hit_q &&
+                     request_cacheable_q) begin
+            data_write_enable = 1'b1;
+            data_write_line =
+                (request_hit_way_q ? NUM_SETS : 0) + request_set_q;
+            data_write_word = request_word_q;
+            data_write_data =
+                data_q[data_write_line * 4 + data_write_word];
+            if (request_wstrb_q[0])
+                data_write_data[7:0] = request_wdata_q[7:0];
+            if (request_wstrb_q[1])
+                data_write_data[15:8] = request_wdata_q[15:8];
+            if (request_wstrb_q[2])
+                data_write_data[23:16] = request_wdata_q[23:16];
+            if (request_wstrb_q[3])
+                data_write_data[31:24] = request_wdata_q[31:24];
+        end else if (state_q == CACHE_FILL_WRITE) begin
+            data_write_enable = 1'b1;
+            data_write_line = fill_way_q * NUM_SETS + fill_set_q;
+            data_write_word = fill_word_q;
+            data_write_data =
+                fill_data_q[(fill_word_q * 32) +: 32];
+            if (request_we_q && request_cacheable_q &&
+                request_write_policy_q &&
+                (fill_word_q == request_word_q)) begin
+                if (request_wstrb_q[0])
+                    data_write_data[7:0] = request_wdata_q[7:0];
+                if (request_wstrb_q[1])
+                    data_write_data[15:8] = request_wdata_q[15:8];
+                if (request_wstrb_q[2])
+                    data_write_data[23:16] = request_wdata_q[23:16];
+                if (request_wstrb_q[3])
+                    data_write_data[31:24] = request_wdata_q[31:24];
+            end
+        end
+    end
+
+    always @(posedge clk) begin
+        if (data_write_enable)
+            data_q[data_write_line * 4 + data_write_word]
+                <= data_write_data;
+    end
+
     integer reset_index;
     integer set_index;
-    integer word_index;
     integer scan_line;
 
     always @(posedge clk or negedge reset_n) begin
@@ -153,6 +231,8 @@ module m3_data_cache #(
             fill_way_q             <= 1'b0;
             fill_tag_q             <= {TAG_BITS{1'b0}};
             fill_line_addr_q       <= 32'b0;
+            fill_data_q            <= 128'b0;
+            fill_word_q            <= 2'b00;
             response_data_q        <= 32'b0;
             response_error_q       <= 1'b0;
             response_sent_q        <= 1'b0;
@@ -227,27 +307,8 @@ module m3_data_cache #(
                                 response_error_q <= 1'b0;
                                 if (write_policy) begin
                                     // A write-back write hit changes the dirty
-                                    // line without any bus transaction.
-                                    if (cpu_wstrb[0])
-                                        data_q[((request_hit_way ? NUM_SETS : 0) +
-                                                request_set) * 4 +
-                                               request_word][7:0]
-                                            <= cpu_wdata[7:0];
-                                    if (cpu_wstrb[1])
-                                        data_q[((request_hit_way ? NUM_SETS : 0) +
-                                                request_set) * 4 +
-                                               request_word][15:8]
-                                            <= cpu_wdata[15:8];
-                                    if (cpu_wstrb[2])
-                                        data_q[((request_hit_way ? NUM_SETS : 0) +
-                                                request_set) * 4 +
-                                               request_word][23:16]
-                                            <= cpu_wdata[23:16];
-                                    if (cpu_wstrb[3])
-                                        data_q[((request_hit_way ? NUM_SETS : 0) +
-                                                request_set) * 4 +
-                                               request_word][31:24]
-                                            <= cpu_wdata[31:24];
+                                    // line through the array's single write port
+                                    // without any bus transaction.
                                     dirty_q[(request_hit_way ? NUM_SETS : 0) +
                                             request_set] <= 1'b1;
                                     state_q <= CACHE_RESPOND;
@@ -313,26 +374,6 @@ module m3_data_cache #(
                     end else if (burst_ready) begin
                         if (request_we_q && request_hit_q &&
                             request_cacheable_q) begin
-                            if (request_wstrb_q[0])
-                                data_q[((request_hit_way_q ? NUM_SETS : 0) +
-                                        request_set_q) * 4 +
-                                       request_word_q][7:0]
-                                    <= request_wdata_q[7:0];
-                            if (request_wstrb_q[1])
-                                data_q[((request_hit_way_q ? NUM_SETS : 0) +
-                                        request_set_q) * 4 +
-                                       request_word_q][15:8]
-                                    <= request_wdata_q[15:8];
-                            if (request_wstrb_q[2])
-                                data_q[((request_hit_way_q ? NUM_SETS : 0) +
-                                        request_set_q) * 4 +
-                                       request_word_q][23:16]
-                                    <= request_wdata_q[23:16];
-                            if (request_wstrb_q[3])
-                                data_q[((request_hit_way_q ? NUM_SETS : 0) +
-                                        request_set_q) * 4 +
-                                       request_word_q][31:24]
-                                    <= request_wdata_q[31:24];
                             lru_q[request_set_q] <=
                                 ~request_hit_way_q;
                         end
@@ -385,31 +426,16 @@ module m3_data_cache #(
                         response_error_q <= 1'b1;
                         state_q <= CACHE_RESPOND;
                     end else if (burst_ready) begin
-                        for (word_index = 0; word_index < 4;
-                             word_index = word_index + 1) begin
-                            data_q[(fill_way_q * NUM_SETS + fill_set_q) * 4 +
-                                   word_index] <=
-                                burst_rdata[(word_index * 32) +: 32];
-                        end
-                        if (request_we_q && request_cacheable_q &&
-                            request_write_policy_q) begin
-                            if (request_wstrb_q[0])
-                                data_q[(fill_way_q * NUM_SETS + fill_set_q) * 4 +
-                                       request_word_q][7:0]
-                                    <= request_wdata_q[7:0];
-                            if (request_wstrb_q[1])
-                                data_q[(fill_way_q * NUM_SETS + fill_set_q) * 4 +
-                                       request_word_q][15:8]
-                                    <= request_wdata_q[15:8];
-                            if (request_wstrb_q[2])
-                                data_q[(fill_way_q * NUM_SETS + fill_set_q) * 4 +
-                                       request_word_q][23:16]
-                                    <= request_wdata_q[23:16];
-                            if (request_wstrb_q[3])
-                                data_q[(fill_way_q * NUM_SETS + fill_set_q) * 4 +
-                                       request_word_q][31:24]
-                                    <= request_wdata_q[31:24];
-                        end
+                        fill_data_q <= burst_rdata;
+                        fill_word_q <= 2'd0;
+                        state_q <= CACHE_FILL_WRITE;
+                    end else begin
+                        burst_req <= 1'b1;
+                    end
+                end
+
+                CACHE_FILL_WRITE: begin
+                    if (fill_word_q == 2'd3) begin
                         tag_q[fill_way_q * NUM_SETS + fill_set_q] <=
                             fill_tag_q;
                         valid_q[fill_way_q * NUM_SETS + fill_set_q] <= 1'b1;
@@ -418,16 +444,16 @@ module m3_data_cache #(
                             request_write_policy_q;
                         lru_q[fill_set_q] <= ~fill_way_q;
                         case (request_word_q)
-                            2'd0: response_data_q <= burst_rdata[31:0];
-                            2'd1: response_data_q <= burst_rdata[63:32];
-                            2'd2: response_data_q <= burst_rdata[95:64];
+                            2'd0: response_data_q <= fill_data_q[31:0];
+                            2'd1: response_data_q <= fill_data_q[63:32];
+                            2'd2: response_data_q <= fill_data_q[95:64];
                             default:
-                                response_data_q <= burst_rdata[127:96];
+                                response_data_q <= fill_data_q[127:96];
                         endcase
                         response_error_q <= 1'b0;
                         state_q <= CACHE_RESPOND;
                     end else begin
-                        burst_req <= 1'b1;
+                        fill_word_q <= fill_word_q + 2'd1;
                     end
                 end
 

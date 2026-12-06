@@ -103,6 +103,9 @@ module tb_m3_divider;
 
         run_division(1'b0, 32'd100, 32'd7,
                      32'd14, 32'd2, 1'b0, 1'b0, "unsigned 100/7");
+        run_division(1'b0, 32'd27057600, 32'd115200,
+                     32'd234, 32'd100800, 1'b0, 1'b0,
+                     "unsigned UART baud divisor");
         run_division(1'b0, 32'hFFFF_FFFF, 32'd1,
                      32'hFFFF_FFFF, 32'd0, 1'b0, 1'b0,
                      "unsigned max/1");

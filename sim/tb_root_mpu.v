@@ -138,7 +138,7 @@ module tb_root_mpu;
                          dut.mpu_check_data,
                          dut.memory_effective_address_comb,
                          dut.mpu_data_fault,
-                         dut.memory_protection_unit.data_allowed,
+                         dut.g_mpu.memory_protection_unit.data_allowed,
                          dut.current_exception);
             if ($test$plusargs("TRACE") &&
                 (dut.mpu_data_fault || dut.scs_hardfault_set ||
@@ -151,9 +151,9 @@ module tb_root_mpu;
                          dut.core_state_q);
             if (cycle == 900) begin
                 $display("INFO: mpu_enable=%b base0=%08h attr0=%08h pc=%08h r1=%08h r7=%08h",
-                         dut.memory_protection_unit.enable_q,
-                         dut.memory_protection_unit.base_q[0],
-                         dut.memory_protection_unit.attr_q[0],
+                         dut.g_mpu.memory_protection_unit.enable_q,
+                         dut.g_mpu.memory_protection_unit.base_q[0],
+                         dut.g_mpu.memory_protection_unit.attr_q[0],
                          dut.instruction_pc, dut.regfile.r1_q,
                          dut.regfile.r7_q);
                 if (dut.regfile.r7_q !== 32'h0000_0055) begin
