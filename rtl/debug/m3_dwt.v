@@ -108,7 +108,7 @@ module m3_dwt (
     endfunction
 
     always @(
-        register_offset or control_q or cycle_count_q or
+        register_offset or control_q or control_read_value or cycle_count_q or
         cpi_count_q or exception_count_q or sleep_count_q or
         lsu_count_q or fold_count_q or pc_sample_q or core_halted or
         comparator_q[0] or comparator_q[1] or

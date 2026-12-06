@@ -63,7 +63,7 @@ module m3_instruction_cache #(
     reg [1:0]  request_word_q;
 
     reg [INDEX_BITS-1:0] fill_set_q;
-    reg [1:0]  fill_way_q;
+    reg        fill_way_q;
     reg [TAG_BITS-1:0] fill_tag_q;
     reg [31:0] fill_line_addr_q;
 

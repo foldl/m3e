@@ -49,6 +49,8 @@ module m3_alu (
     always @* begin
         shifted_value = pre_shift_operand_b;
         shifted_carry = 1'b0;
+        ror_amount = 5'b0;
+        ror_shifted = 32'b0;
 
         if (!shift_enable) begin
             shifted_carry = carry_in;

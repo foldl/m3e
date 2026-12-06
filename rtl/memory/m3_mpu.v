@@ -52,6 +52,8 @@ module m3_mpu (
     reg [31:0] region_mask;
     reg [31:0] instruction_relative_address;
     reg [31:0] data_relative_address;
+    reg [31:0] instruction_subregion_value;
+    reg [31:0] data_subregion_value;
     reg [4:0]  region_size_field;
     reg [2:0]  instruction_subregion_index;
     reg [2:0]  data_subregion_index;
@@ -170,6 +172,12 @@ module m3_mpu (
     ) begin
         instruction_hit = 1'b0;
         data_hit = 1'b0;
+        instruction_relative_address = 32'b0;
+        data_relative_address = 32'b0;
+        instruction_subregion_value = 32'b0;
+        data_subregion_value = 32'b0;
+        instruction_subregion_index = 3'b0;
+        data_subregion_index = 3'b0;
         instruction_attr = default_memory_attributes(instruction_address);
         data_attr = default_memory_attributes(data_address);
 
@@ -187,11 +195,11 @@ module m3_mpu (
                 instruction_relative_address =
                     instruction_address - base_q[check_region_index];
                 if (region_size_field >= 5'd7) begin
-                    instruction_subregion_index =
+                    instruction_subregion_value =
                         instruction_relative_address >>
                         (region_size_field - 5'd2);
-                end else begin
-                    instruction_subregion_index = 3'b0;
+                    instruction_subregion_index =
+                        instruction_subregion_value[2:0];
                 end
                 if ((region_size_field < 5'd7) ||
                     !attr_q[check_region_index][
@@ -209,10 +217,9 @@ module m3_mpu (
                 data_relative_address =
                     data_address - base_q[check_region_index];
                 if (region_size_field >= 5'd7) begin
-                    data_subregion_index = data_relative_address >>
+                    data_subregion_value = data_relative_address >>
                                            (region_size_field - 5'd2);
-                end else begin
-                    data_subregion_index = 3'b0;
+                    data_subregion_index = data_subregion_value[2:0];
                 end
                 if ((region_size_field < 5'd7) ||
                     !attr_q[check_region_index][
@@ -227,7 +234,7 @@ module m3_mpu (
     always @(
         instruction_hit or data_hit or
         instruction_attr or data_attr or
-        enable_q or hfnmiena_q or privdefena_q or
+        enable_q or hfnmiena_q or privdefena_q or mpu_active or
         high_priority_handler or privileged or data_write
     ) begin
         if (!mpu_active) begin

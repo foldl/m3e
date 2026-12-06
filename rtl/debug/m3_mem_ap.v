@@ -54,7 +54,7 @@ module m3_mem_ap #(
     reg [1:0] apb_state_q;
     reg       apb_write_q;
     wire [31:0] csw_read_value = {
-        csw_q[31:7],
+        csw_q[31:8],
         access_busy,
         csw_q[6:0]
     };

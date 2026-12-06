@@ -1418,92 +1418,93 @@ module cortex_m3_core (
     // ---------------------------------------------------------------------
     // Sub-operation results not covered by the scalar ALU.
     // ---------------------------------------------------------------------
-    reg [31:0] execute_result_comb;
+    reg [31:0] execute_result_base_comb;
+    wire [31:0] execute_result_comb;
     integer bit_index;
 
     always @* begin
-        execute_result_comb = alu_result;
+        execute_result_base_comb = alu_result;
         case (dec_sub_op)
-            M3_SUB_SXTB: execute_result_comb = {{24{rf_data_b[7]}},
+            M3_SUB_SXTB: execute_result_base_comb = {{24{rf_data_b[7]}},
                                               rf_data_b[7:0]};
-            M3_SUB_SXTH: execute_result_comb = {{16{rf_data_b[15]}},
+            M3_SUB_SXTH: execute_result_base_comb = {{16{rf_data_b[15]}},
                                               rf_data_b[15:0]};
-            M3_SUB_UXTB: execute_result_comb = {24'b0, rf_data_b[7:0]};
-            M3_SUB_UXTH: execute_result_comb = {16'b0, rf_data_b[15:0]};
-            M3_SUB_REV:  execute_result_comb = reverse_bytes(rf_data_b);
-            M3_SUB_REV16: execute_result_comb =
+            M3_SUB_UXTB: execute_result_base_comb = {24'b0, rf_data_b[7:0]};
+            M3_SUB_UXTH: execute_result_base_comb = {16'b0, rf_data_b[15:0]};
+            M3_SUB_REV:  execute_result_base_comb = reverse_bytes(rf_data_b);
+            M3_SUB_REV16: execute_result_base_comb =
                 {rf_data_b[23:16], rf_data_b[31:24],
                  rf_data_b[7:0], rf_data_b[15:8]};
-            M3_SUB_REVSH: execute_result_comb =
+            M3_SUB_REVSH: execute_result_base_comb =
                 {{16{rf_data_b[7]}}, rf_data_b[7:0]};
-            M3_SUB_RBIT: execute_result_comb = reverse_bits(rf_data_b);
-            M3_SUB_CLZ:  execute_result_comb =
+            M3_SUB_RBIT: execute_result_base_comb = reverse_bits(rf_data_b);
+            M3_SUB_CLZ:  execute_result_base_comb =
                 {26'b0, count_leading_zeros(rf_data_b)};
-            M3_SUB_MOVW: execute_result_comb =
+            M3_SUB_MOVW: execute_result_base_comb =
                 {16'b0, dec_imm32[15:0]};
-            M3_SUB_MOVT: execute_result_comb =
+            M3_SUB_MOVT: execute_result_base_comb =
                 {dec_imm32[15:0], rf_data_a[15:0]};
             M3_SUB_BFC: begin
-                execute_result_comb = rf_data_a;
+                execute_result_base_comb = rf_data_a;
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
                     if ((bit_index >= dec_bitfield_lsb) &&
                         (bit_index < (dec_bitfield_lsb +
                                       dec_bitfield_width)))
-                        execute_result_comb[bit_index] = 1'b0;
+                        execute_result_base_comb[bit_index] = 1'b0;
             end
             M3_SUB_BFI: begin
-                execute_result_comb = rf_data_a;
+                execute_result_base_comb = rf_data_a;
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
                     if ((bit_index >= dec_bitfield_lsb) &&
                         (bit_index < (dec_bitfield_lsb +
                                       dec_bitfield_width)))
-                        execute_result_comb[bit_index] =
+                        execute_result_base_comb[bit_index] =
                             rf_data_b[bit_index - dec_bitfield_lsb];
             end
             M3_SUB_SBFX: begin
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1) begin
                     if (bit_index < dec_bitfield_width)
-                        execute_result_comb[bit_index] =
+                        execute_result_base_comb[bit_index] =
                             rf_data_b[dec_bitfield_lsb + bit_index];
                     else
-                        execute_result_comb[bit_index] =
+                        execute_result_base_comb[bit_index] =
                             rf_data_b[dec_bitfield_lsb +
                                       dec_bitfield_width - 1'b1];
                 end
             end
             M3_SUB_UBFX: begin
-                execute_result_comb = 32'b0;
+                execute_result_base_comb = 32'b0;
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
                     if (bit_index < dec_bitfield_width)
-                        execute_result_comb[bit_index] =
+                        execute_result_base_comb[bit_index] =
                             rf_data_b[dec_bitfield_lsb + bit_index];
             end
             M3_SUB_SSAT, M3_SUB_USAT: begin
                 if (dec_saturate_unsigned) begin
                     if (rf_data_b > ((32'd1 << dec_bitfield_width) - 1))
-                        execute_result_comb =
+                        execute_result_base_comb =
                             (32'd1 << dec_bitfield_width) - 1;
                     else
-                        execute_result_comb = rf_data_b;
+                        execute_result_base_comb = rf_data_b;
                 end else begin
                     if ($signed(rf_data_b) >
                         $signed((32'd1 << (dec_bitfield_width - 1'b1)) - 1))
-                        execute_result_comb =
+                        execute_result_base_comb =
                             (32'd1 << (dec_bitfield_width - 1'b1)) - 1;
                     else if ($signed(rf_data_b) <
                              -$signed(32'd1 << (dec_bitfield_width - 1'b1)))
-                        execute_result_comb =
+                        execute_result_base_comb =
                             -$signed(32'd1 << (dec_bitfield_width - 1'b1));
                     else
-                        execute_result_comb = rf_data_b;
+                        execute_result_base_comb = rf_data_b;
                 end
             end
             default: begin
-                execute_result_comb = alu_result;
+                execute_result_base_comb = alu_result;
             end
         endcase
     end
@@ -1659,9 +1660,9 @@ module cortex_m3_core (
             rf_write_addr_comb = ex_rn_q;
             rf_write_data_comb = mem_wb_value_q;
         end else if (core_state_q == CORE_MULTI_WAIT && bus_done &&
-                     multi_is_load_q && (multi_index_q != 4'hF)) begin
+                     multi_is_load_q && (multi_index_q < 5'd15)) begin
             rf_write_enable_comb = 1'b1;
-            rf_write_addr_comb = multi_index_q;
+            rf_write_addr_comb = multi_index_q[3:0];
             rf_write_data_comb = bus_read_data;
         end else if (core_state_q == CORE_MULTI_WB &&
                      multi_writeback_q) begin
@@ -1725,9 +1726,11 @@ module cortex_m3_core (
             8'd20: special_register_read_comb = {24'b0, control_q};
             default: special_register_read_comb = 32'b0;
         endcase
-        if (dec_system_operation == M3_SYS_MRS)
-            execute_result_comb = special_register_read_comb;
     end
+
+    assign execute_result_comb =
+        (dec_system_operation == M3_SYS_MRS)
+        ? special_register_read_comb : execute_result_base_comb;
 
     wire [31:0] msr_source_value = rf_data_a;
     wire msr_privileged =

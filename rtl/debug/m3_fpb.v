@@ -86,7 +86,7 @@ module m3_fpb (
     endfunction
 
     always @(
-        register_offset or
+        register_offset or control_read_value or remap_read_value or
         comparator_q[0] or comparator_q[1] or
         comparator_q[2] or comparator_q[3] or
         enable_q or remap_base_q
@@ -108,7 +108,7 @@ module m3_fpb (
         fetch_address or enable_q or
         comparator_q[0] or comparator_q[1] or
         comparator_q[2] or comparator_q[3] or
-        remap_base_q
+        remap_base_q or full_remap_base
     ) begin
         breakpoint_valid = 1'b0;
         breakpoint_address = 32'b0;

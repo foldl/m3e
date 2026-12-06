@@ -109,6 +109,7 @@ failure. Direct commands for focused benches are listed in
 | `rtl/peripherals/` | FIFO UART, QSPI controller, and 32-pad GPIO |
 | `sim/` | unit, protocol, and program-level testbenches |
 | `scripts/` | simulation runners and regression lists |
+| `synth/tang-prime/` | Gowin GW2A-18C FPGA top, 64 KiB RAM, and build script |
 
 ## Design Policy
 
@@ -121,9 +122,10 @@ maintenance-based coherence, not a multi-master protocol.
 
 True remaining limits include DebugMonitor exception delivery, commercial
 ETM/ITM/TPIU packet protocols, multi-ID/multi-outstanding AXI/interleaving,
-full AP bank/CSW behavior, and integrated reset-catch retention. FPGA
-synthesis, timing closure, and board pin constraints remain outside this
-stage. The detailed boundaries are in
+full AP bank/CSW behavior, and integrated reset-catch retention. The Tang
+Prime GW2A-18C project under `synth/tang-prime/` provides the FPGA memory
+wrapper, board top, and Gowin build flow; physical pin locations remain
+user-supplied. The detailed boundaries are in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
 [docs/DAP_NOTES.md](docs/DAP_NOTES.md), and
 [docs/DEBUG_NOTES.md](docs/DEBUG_NOTES.md).
