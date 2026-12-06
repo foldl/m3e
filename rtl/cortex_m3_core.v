@@ -37,6 +37,20 @@ module cortex_m3_core (
     input  wire        debug_reg_access_write,
     input  wire [6:0]  debug_reg_selector,
     input  wire [31:0] debug_reg_write_data,
+    input  wire        debug_enable,
+    input  wire        debug_trace_enable,
+    input  wire [10:0] debug_vector_catch,
+
+    // External debugger access to the system-debug and SCS PPB windows.
+    input  wire        debug_ppb_psel,
+    input  wire        debug_ppb_penable,
+    input  wire        debug_ppb_pwrite,
+    input  wire [31:0] debug_ppb_paddr,
+    input  wire [31:0] debug_ppb_pwdata,
+    input  wire [3:0]  debug_ppb_pstrb,
+    output wire        debug_ppb_pready,
+    output wire [31:0] debug_ppb_prdata,
+    output wire        debug_ppb_pslverr,
 
     output wire        sleep,
     output wire        lockup,
@@ -45,6 +59,20 @@ module cortex_m3_core (
     output wire        core_retired,
     output wire        core_reg_ready,
     output wire [31:0] core_reg_read_data,
+
+    // Compact debug and trace event boundary.
+    output wire        debug_event_valid,
+    output wire [2:0]  debug_event_kind,
+    output wire [31:0] debug_event_pc,
+    output wire [31:0] debug_event_address,
+    output wire [31:0] debug_event_data,
+    output wire        trace_valid,
+    input  wire        trace_ready,
+    output wire [2:0]  trace_kind,
+    output wire [31:0] trace_pc,
+    output wire [31:0] trace_address,
+    output wire [31:0] trace_data,
+    output wire [8:0]  trace_exception,
 
     // Memory attributes and cache enables for the SoC wrapper.
     output wire        instr_cacheable,
@@ -78,6 +106,12 @@ module cortex_m3_core (
     localparam [1:0] BOOT_SP          = 2'd0;
     localparam [1:0] BOOT_PC          = 2'd1;
     localparam [1:0] BOOT_RUN         = 2'd2;
+
+    localparam [2:0] DEBUG_EVENT_FPB        = 3'd1;
+    localparam [2:0] DEBUG_EVENT_DWT        = 3'd2;
+    localparam [2:0] DEBUG_EVENT_HARDFAULT  = 3'd3;
+    localparam [2:0] DEBUG_EVENT_MEMMANAGE  = 3'd4;
+    localparam [2:0] DEBUG_EVENT_RESET      = 3'd5;
 
     // ALU operation identifiers are part of m3_alu's public contract.
     localparam [4:0] ALU_ADD = 5'd0;
@@ -196,6 +230,9 @@ module cortex_m3_core (
             case (exception_number)
                 9'd2:     raw_priority = 8'd0;  // NMI
                 9'd3:     raw_priority = 8'd1;  // HardFault
+                9'd4:     raw_priority = scs_shpr1[7:0];
+                9'd5:     raw_priority = scs_shpr1[15:8];
+                9'd6:     raw_priority = scs_shpr1[23:16];
                 9'd11:    raw_priority = scs_shpr2[31:24];
                 9'd14:    raw_priority = scs_shpr3[23:16];
                 9'd15:    raw_priority = scs_shpr3[31:24];
@@ -217,10 +254,70 @@ module cortex_m3_core (
         end
     endfunction
 
+    wire [7:0] exception_group_mask =
+        8'hFF << (scs_priority_group + 3'd1);
+
+    function [8:0] exception_group_priority_of;
+        input [8:0] exception_number;
+        reg [7:0] raw_priority;
+        reg [8:0] ungrouped_priority;
+        begin
+            case (exception_number)
+                9'd2:     raw_priority = 8'd0;
+                9'd3:     raw_priority = 8'd1;
+                9'd4:     raw_priority = scs_shpr1[7:0];
+                9'd5:     raw_priority = scs_shpr1[15:8];
+                9'd6:     raw_priority = scs_shpr1[23:16];
+                9'd11:    raw_priority = scs_shpr2[31:24];
+                9'd14:    raw_priority = scs_shpr3[23:16];
+                9'd15:    raw_priority = scs_shpr3[31:24];
+                default:  raw_priority = (exception_number >= 9'd16)
+                                       ? scs_irq_priorities[
+                                           ((exception_number - 9'd16) * 8)
+                                           +: 8]
+                                       : 8'hFF;
+            endcase
+            if (exception_number <= 9'd3)
+                ungrouped_priority = raw_priority;
+            else if (raw_priority < 8'd2)
+                ungrouped_priority = 9'd2;
+            else
+                ungrouped_priority = {1'b0, raw_priority};
+            if (exception_number <= 9'd3)
+                exception_group_priority_of = ungrouped_priority;
+            else
+                exception_group_priority_of =
+                    {1'b0, ungrouped_priority[7:0] & exception_group_mask};
+        end
+    endfunction
+
+    wire [8:0] memfault_ungrouped_priority =
+        (scs_shpr1[7:0] < 8'd2)
+        ? 9'd2 : {1'b0, scs_shpr1[7:0]};
+    wire [8:0] memfault_priority =
+        {1'b0, (memfault_ungrouped_priority[7:0] &
+                exception_group_mask)};
+    reg [8:0] memfault_execution_priority;
+
     always @* begin
         current_execution_priority = (current_exception == 9'b0)
                                    ? 9'd256
-                                   : exception_priority_of(current_exception);
+                                   : exception_group_priority_of(
+                                         current_exception);
+    end
+
+    always @* begin
+        memfault_execution_priority = current_execution_priority;
+        if (primask_q[0] && (memfault_execution_priority > 9'd0))
+            memfault_execution_priority = 9'd0;
+        if (basepri_q[7:0] != 8'd0) begin
+            if ({1'b0, (basepri_q[7:0] & exception_group_mask)} <
+                memfault_execution_priority)
+                memfault_execution_priority =
+                    {1'b0, (basepri_q[7:0] & exception_group_mask)};
+        end
+        if (faultmask_q[0])
+            memfault_execution_priority = 9'd1;
     end
 
     // Choose the highest-priority eligible pending exception at an
@@ -237,50 +334,61 @@ module cortex_m3_core (
             exception_select_number = 9'd3;
             exception_select_priority = 9'd1;
         end else if (!faultmask_q[0] && !primask_q[0]) begin
+            if (scs_memfault_pending &&
+                (memfault_priority < memfault_execution_priority) &&
+                (memfault_priority < exception_select_priority)) begin
+                exception_select_number = 9'd4;
+                exception_select_priority = memfault_priority;
+            end
+            if (scs_svcall_pending &&
+                exception_group_priority_of(9'd11) <
+                    exception_select_priority &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_group_priority_of(9'd11) <
+                  {1'b0, (basepri_q[7:0] & exception_group_mask)}))) begin
+                exception_select_number = 9'd11;
+                exception_select_priority =
+                    exception_group_priority_of(9'd11);
+            end
+            if (scs_pendsv_pending &&
+                exception_group_priority_of(9'd14) <
+                    exception_select_priority &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_group_priority_of(9'd14) <
+                  {1'b0, (basepri_q[7:0] & exception_group_mask)}))) begin
+                exception_select_number = 9'd14;
+                exception_select_priority =
+                    exception_group_priority_of(9'd14);
+            end
+            if (scs_systick_pending &&
+                exception_group_priority_of(9'd15) <
+                    exception_select_priority &&
+                ((basepri_q[7:0] == 8'b0) ||
+                 (exception_group_priority_of(9'd15) <
+                  {1'b0, (basepri_q[7:0] & exception_group_mask)}))) begin
+                exception_select_number = 9'd15;
+                exception_select_priority =
+                    exception_group_priority_of(9'd15);
+            end
             for (exception_scan_index = 0;
                  exception_scan_index < 16;
                  exception_scan_index = exception_scan_index + 1) begin
                 if (scs_enabled_irq[exception_scan_index] &&
                     scs_pending_irq[exception_scan_index] &&
                     !scs_active_irq[exception_scan_index] &&
-                    exception_priority_of(9'd16 + exception_scan_index) <
-                    exception_select_priority &&
+                    (exception_group_priority_of(
+                         9'd16 + exception_scan_index) <
+                     exception_select_priority) &&
                     ((basepri_q[7:0] == 8'b0) ||
-                     (exception_priority_of(9'd16 +
-                                            exception_scan_index) >=
-                      9'd2) &&
-                     (exception_priority_of(9'd16 +
-                                            exception_scan_index) <
-                      {1'b0, basepri_q[7:0]}))) begin
+                     (exception_group_priority_of(
+                          9'd16 + exception_scan_index) <
+                      {1'b0,
+                       (basepri_q[7:0] & exception_group_mask)}))) begin
                     exception_select_number = 9'd16 + exception_scan_index;
                     exception_select_priority =
-                        exception_priority_of(exception_select_number);
+                        exception_group_priority_of(
+                            exception_select_number);
                 end
-            end
-
-            if (scs_svcall_pending &&
-                exception_priority_of(9'd11) <= exception_select_priority &&
-                ((basepri_q[7:0] == 8'b0) ||
-                 (exception_priority_of(9'd11) <
-                  {1'b0, basepri_q[7:0]}))) begin
-                exception_select_number = 9'd11;
-                exception_select_priority = exception_priority_of(9'd11);
-            end
-            if (scs_systick_pending &&
-                exception_priority_of(9'd15) <= exception_select_priority &&
-                ((basepri_q[7:0] == 8'b0) ||
-                 (exception_priority_of(9'd15) <
-                  {1'b0, basepri_q[7:0]}))) begin
-                exception_select_number = 9'd15;
-                exception_select_priority = exception_priority_of(9'd15);
-            end
-            if (scs_pendsv_pending &&
-                exception_priority_of(9'd14) <= exception_select_priority &&
-                ((basepri_q[7:0] == 8'b0) ||
-                 (exception_priority_of(9'd14) <
-                  {1'b0, basepri_q[7:0]}))) begin
-                exception_select_number = 9'd14;
-                exception_select_priority = exception_priority_of(9'd14);
             end
         end
 
@@ -295,6 +403,7 @@ module cortex_m3_core (
     wire        fetch_redirect_valid;
     wire [31:0] fetch_redirect_addr;
     wire        instruction_accept;
+    wire        fetch_request_first;
     wire        instruction_valid;
     wire [31:0] instruction_pc;
     wire [15:0] instruction_hw1;
@@ -370,6 +479,7 @@ module cortex_m3_core (
         .redirect_valid(fetch_redirect_valid),
         .redirect_addr(fetch_redirect_addr),
         .instruction_accept(instruction_accept),
+        .request_first(fetch_request_first),
         .instruction_valid(instruction_valid),
         .instruction_pc(instruction_pc),
         .instruction_hw1(instruction_hw1),
@@ -450,6 +560,35 @@ module cortex_m3_core (
     reg        debug_halt_pending_q;
     reg        debug_step_active_q;
     reg        debug_step_waiting_q;
+    reg        debug_enable_active;
+    reg        debug_trace_enable_active;
+    reg        trace_ready_active;
+    reg [10:0] debug_vector_catch_active;
+    integer    debug_catch_index;
+
+    // An omitted debug input is high-impedance in older direct-core benches.
+    // Treat it as deasserted so those benches retain their previous behavior.
+    always @* begin
+        debug_enable_active = 1'b0;
+        if (debug_enable)
+            debug_enable_active = 1'b1;
+        debug_trace_enable_active = 1'b0;
+        if (debug_trace_enable)
+            debug_trace_enable_active = 1'b1;
+        trace_ready_active = 1'b0;
+        if (trace_ready)
+            trace_ready_active = 1'b1;
+        debug_vector_catch_active = 11'b0;
+        for (debug_catch_index = 0;
+             debug_catch_index < 11;
+             debug_catch_index = debug_catch_index + 1) begin
+            if (debug_vector_catch[debug_catch_index])
+                debug_vector_catch_active[debug_catch_index] = 1'b1;
+        end
+    end
+
+    wire       debug_event_raw;
+    wire       debug_event_halt;
     wire       debug_register_transfer =
         debug_halted_q && debug_reg_access_valid;
     wire       debug_register_write =
@@ -464,11 +603,11 @@ module cortex_m3_core (
     wire       debug_instruction_allowed =
         !debug_halted_q && !debug_halt_pending_q &&
         !debug_step_waiting_q && !debug_halt_request &&
-        !debug_step_request;
+        !debug_step_request && !debug_event_halt;
     wire       debug_blocks_execution =
         debug_halted_q || debug_halt_pending_q ||
         debug_step_waiting_q || debug_halt_request ||
-        debug_step_request;
+        debug_step_request || debug_event_halt;
 
     wire flag_n;
     wire flag_z;
@@ -551,9 +690,13 @@ module cortex_m3_core (
     wire [31:0] scs_shpr1;
     wire [31:0] scs_shpr2;
     wire [31:0] scs_shpr3;
+    wire [31:0] scs_shcsr;
+    wire [31:0] scs_cfsr;
     wire [31:0] scs_ccr;
+    wire [2:0]  scs_priority_group;
     wire        scs_nmi_pending;
     wire        scs_hardfault_pending;
+    wire        scs_memfault_pending;
     wire        scs_svcall_pending;
     wire        scs_pendsv_pending;
     wire        scs_systick_pending;
@@ -561,6 +704,18 @@ module cortex_m3_core (
     wire [15:0] scs_pending_irq;
     wire [15:0] scs_active_irq;
     wire [127:0] scs_irq_priorities;
+    wire [31:0] system_debug_read_data;
+    wire        dwt_watchpoint_request;
+    wire [31:0] dwt_watchpoint_pc;
+    wire        dwt_event_valid;
+    wire [2:0]  dwt_event_kind;
+    wire [31:0] dwt_event_pc;
+    wire [31:0] dwt_event_address;
+    wire [31:0] dwt_event_data;
+    wire        fpb_breakpoint_valid;
+    wire [31:0] fpb_breakpoint_address;
+    wire        fpb_remap_valid;
+    wire [31:0] fpb_remap_address;
     wire        scs_sysresetreq;
     wire        scs_sleeponexit;
     wire        scs_sleepdeep;
@@ -573,6 +728,10 @@ module cortex_m3_core (
     wire        scs_hardfault_set;
     wire [31:0] scs_cfsr_set;
     wire [31:0] scs_hfsr_set;
+    wire        scs_memfault_set;
+    wire [31:0] scs_mmfar_set_value;
+    wire        scs_mmfar_set_valid;
+    wire        scs_mmfar_valid_clear;
 
     m3_scs system_control (
         .clk(clk),
@@ -592,13 +751,21 @@ module cortex_m3_core (
         .hardfault_set(scs_hardfault_set),
         .cfsr_set(scs_cfsr_set),
         .hfsr_set(scs_hfsr_set),
+        .memfault_set(scs_memfault_set),
+        .mmfar_set_value(scs_mmfar_set_value),
+        .mmfar_set_valid(scs_mmfar_set_valid),
+        .mmfar_valid_clear(scs_mmfar_valid_clear),
         .vtor(scs_vtor),
         .shpr1(scs_shpr1),
         .shpr2(scs_shpr2),
         .shpr3(scs_shpr3),
+        .shcsr(scs_shcsr),
+        .cfsr(scs_cfsr),
         .ccr(scs_ccr),
+        .priority_group(scs_priority_group),
         .nmi_pending(scs_nmi_pending),
         .hardfault_pending(scs_hardfault_pending),
+        .memfault_pending(scs_memfault_pending),
         .svcall_pending(scs_svcall_pending),
         .pendsv_pending(scs_pendsv_pending),
         .systick_pending(scs_systick_pending),
@@ -655,9 +822,7 @@ module cortex_m3_core (
 
     assign core_halted = debug_halted_q;
     assign core_reg_ready = debug_register_transfer;
-    assign core_retired =
-        (core_state_q == CORE_READY) && instruction_valid &&
-        instruction_accept && !exception_select_valid;
+    assign core_retired = debug_instruction_retired_q;
 
     assign rf_sp_bank_override =
         debug_register_write &&
@@ -914,6 +1079,25 @@ module cortex_m3_core (
     reg [3:0]  long_rd_hi_q;
     reg        long_accumulate_q;
 
+    // Debug monitor event captures. These are registered so a DWT halt
+    // request cannot feed back into the data-access condition that created it.
+    reg        debug_instruction_retired_q;
+    reg [31:0] debug_retire_pc_q;
+    reg        fpb_breakpoint_hit_q;
+    reg        fpb_event_sent_q;
+    reg        dwt_data_access_q;
+    reg        dwt_data_write_q;
+    reg [31:0] dwt_data_address_q;
+    reg [31:0] dwt_data_value_q;
+    reg [31:0] dwt_data_pc_q;
+    reg [1:0]  dwt_data_size_q;
+    reg        dwt_access_pending_q;
+    reg        dwt_pending_write_q;
+    reg [31:0] dwt_pending_address_q;
+    reg [31:0] dwt_pending_value_q;
+    reg [31:0] dwt_pending_pc_q;
+    reg [1:0]  dwt_pending_size_q;
+
     // ---------------------------------------------------------------------
     // Fetch/decode operand selection.
     // ---------------------------------------------------------------------
@@ -996,27 +1180,62 @@ module cortex_m3_core (
         .byte_lane_offset()
     );
 
-    // Private Peripheral Bus accesses are handled internally by the SCS while
-    // ordinary data addresses continue to the external data port.
-    wire is_ppb_address =
+    // Private Peripheral Bus accesses are handled internally. The SCS owns
+    // 0xE000E000-0xE000EFFF; DWT and FPB occupy the two following 4 KiB pages.
+    wire is_scs_address =
         (memory_effective_address_comb[31:12] == 20'hE000E);
+    wire is_system_debug_address =
+        (memory_effective_address_comb[31:12] == 20'hE0001) ||
+        (memory_effective_address_comb[31:12] == 20'hE0002);
+    wire debug_ppb_is_scs =
+        (debug_ppb_paddr[31:12] == 20'hE000E);
+    wire debug_ppb_is_system_debug =
+        (debug_ppb_paddr[31:12] == 20'hE0001) ||
+        (debug_ppb_paddr[31:12] == 20'hE0002);
+    wire debug_ppb_mapped =
+        debug_ppb_is_scs || debug_ppb_is_system_debug;
+    wire debug_ppb_active = debug_ppb_psel && debug_ppb_penable;
+    wire debug_ppb_accept =
+        debug_ppb_active && debug_ppb_mapped && !scalar_ppb_access;
+    wire is_ppb_address = is_scs_address || is_system_debug_address;
     wire scalar_ppb_access =
         (core_state_q == CORE_READY) && instruction_valid &&
         (dec_is_load || dec_is_store) &&
         !dec_is_multiple && !dec_is_dual && is_ppb_address &&
         !exception_select_valid && !exception_return_request &&
         !debug_blocks_execution;
-    assign scs_offset = memory_effective_address_comb[11:0];
+    assign scs_offset =
+        (debug_ppb_accept && debug_ppb_is_scs)
+        ? debug_ppb_paddr[11:0]
+        : memory_effective_address_comb[11:0];
     assign scs_write_enable =
-        scalar_ppb_access && dec_is_store && condition_passed &&
-        mpu_privileged;
-    assign scs_write_data = rf_data_c;
+        (scalar_ppb_access && is_scs_address && dec_is_store &&
+         condition_passed && mpu_privileged) ||
+        (debug_ppb_accept && debug_ppb_is_scs &&
+         debug_ppb_pwrite);
+    assign scs_write_data =
+        (debug_ppb_accept && debug_ppb_is_scs)
+        ? debug_ppb_pwdata : rf_data_c;
     assign scs_write_strobes =
-        (dec_mem_size == `M3_SIZE_BYTE)
-        ? (4'b0001 << memory_effective_address_comb[1:0])
-        : (dec_mem_size == `M3_SIZE_HALF)
-          ? (memory_effective_address_comb[1] ? 4'b1100 : 4'b0011)
-          : 4'b1111;
+        (debug_ppb_accept && debug_ppb_is_scs)
+        ? debug_ppb_pstrb :
+          (dec_mem_size == `M3_SIZE_BYTE)
+          ? (4'b0001 << memory_effective_address_comb[1:0])
+          : (dec_mem_size == `M3_SIZE_HALF)
+            ? (memory_effective_address_comb[1] ? 4'b1100 : 4'b0011)
+            : 4'b1111;
+    wire scalar_system_debug_access =
+        scalar_ppb_access && is_system_debug_address;
+    wire system_debug_write_enable =
+        (scalar_system_debug_access && dec_is_store &&
+         condition_passed && mpu_privileged) ||
+        (debug_ppb_accept && debug_ppb_is_system_debug &&
+         debug_ppb_pwrite);
+    wire system_debug_read_enable =
+        (scalar_system_debug_access && dec_is_load &&
+         condition_passed) ||
+        (debug_ppb_accept && debug_ppb_is_system_debug &&
+         !debug_ppb_pwrite);
 
     wire [11:0] mpu_scs_offset = scs_offset - 12'hD90;
     wire is_mpu_register_access =
@@ -1025,6 +1244,18 @@ module cortex_m3_core (
     wire [31:0] mpu_read_data;
     wire [31:0] scs_read_data_extended =
         is_mpu_register_access ? mpu_read_data : scs_read_data;
+    wire [31:0] ppb_read_data =
+        is_system_debug_address ? system_debug_read_data :
+                                  scs_read_data_extended;
+
+    assign debug_ppb_pready =
+        debug_ppb_active &&
+        (!debug_ppb_mapped || !scalar_ppb_access);
+    assign debug_ppb_prdata =
+        debug_ppb_is_system_debug ? system_debug_read_data :
+                                    scs_read_data_extended;
+    assign debug_ppb_pslverr =
+        debug_ppb_active && !debug_ppb_mapped;
     wire mpu_instruction_fault;
     wire mpu_data_fault;
     wire mpu_instruction_cacheable;
@@ -1499,7 +1730,7 @@ module cortex_m3_core (
                      dec_is_load && !dec_is_multiple && !dec_is_dual) begin
             rf_write_enable_comb = 1'b1;
             rf_write_addr_comb = dec_rd;
-            rf_write_data_comb = scs_read_data_extended;
+            rf_write_data_comb = ppb_read_data;
         end else if (scalar_register_write) begin
             rf_write_enable_comb = 1'b1;
             rf_write_data_comb =
@@ -1657,6 +1888,12 @@ module cortex_m3_core (
         !exception_select_valid && !exception_return_request &&
         !debug_blocks_execution &&
         condition_passed && (dec_system_operation == SYS_SVC);
+    wire mpu_fault_request = mpu_instruction_fault || mpu_data_fault;
+    wire memfault_delivery_allowed =
+        scs_shcsr[16] &&
+        (memfault_priority < memfault_execution_priority);
+    wire memfault_escalate =
+        mpu_fault_request && !memfault_delivery_allowed;
     assign scs_hardfault_set =
         ((core_state_q == CORE_READY) && instruction_valid &&
          !debug_blocks_execution &&
@@ -1670,11 +1907,18 @@ module cortex_m3_core (
         (exception_return_request && !exception_return_valid) ||
         (load_exception_return_candidate &&
          !load_exception_return_valid) ||
-        mpu_instruction_fault || mpu_data_fault;
+        memfault_escalate;
     assign scs_cfsr_set = {
         30'b0, mpu_data_fault, mpu_instruction_fault
     };
-    assign scs_hfsr_set = {30'b0, scs_hardfault_set, 1'b0};
+    assign scs_hfsr_set = {1'b0, scs_hardfault_set, 30'b0};
+    assign scs_memfault_set =
+        mpu_fault_request && memfault_delivery_allowed;
+    assign scs_mmfar_set_value = mpu_data_access_address;
+    assign scs_mmfar_set_valid =
+        mpu_data_fault && !mpu_instruction_fault && !scs_cfsr[7];
+    assign scs_mmfar_valid_clear =
+        mpu_instruction_fault && !mpu_data_fault;
 
     // ---------------------------------------------------------------------
     // Control and data-memory request selection.
@@ -1752,7 +1996,7 @@ module cortex_m3_core (
                             multi_memory_start
                           ? rf_data_c
                           : rf_data_c;
-    assign bus_access_size = boot_memory_request ? 2'd2 : 
+    assign bus_access_size = boot_memory_request ? 2'd2 :
                              (exception_stack_request ||
                               exception_vector_request ||
                               exception_unstack_request ||
@@ -1811,7 +2055,11 @@ module cortex_m3_core (
     assign instr_req = fetch_instr_req &&
                        !debug_halted_q && !debug_halt_pending_q &&
                        !debug_step_waiting_q && !mpu_instruction_fault;
-    assign instr_addr = fetch_instr_addr;
+    // FPB remapping changes only the physical fetch address. The fetch unit
+    // retains the original PC so PC-relative operands and MPU checks continue
+    // to use the architectural instruction address.
+    assign instr_addr = (fpb_remap_valid && fetch_instr_req)
+                      ? fpb_remap_address : fetch_instr_addr;
 
     assign sleep = sleep_q;
     assign lockup = lockup_q;
@@ -1822,6 +2070,196 @@ module cortex_m3_core (
         !exception_select_valid && !exception_return_request &&
         !debug_blocks_execution &&
         condition_passed && is_div_instruction;
+
+    wire regular_data_bus_start =
+        scalar_memory_start || multi_memory_start ||
+        dual_first_request || dual_second_request;
+
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            debug_instruction_retired_q <= 1'b0;
+            debug_retire_pc_q           <= 32'b0;
+            fpb_breakpoint_hit_q        <= 1'b0;
+            fpb_event_sent_q            <= 1'b0;
+            dwt_data_access_q           <= 1'b0;
+            dwt_data_write_q            <= 1'b0;
+            dwt_data_address_q          <= 32'b0;
+            dwt_data_value_q            <= 32'b0;
+            dwt_data_pc_q               <= 32'b0;
+            dwt_data_size_q             <= 2'b0;
+            dwt_access_pending_q        <= 1'b0;
+            dwt_pending_write_q         <= 1'b0;
+            dwt_pending_address_q       <= 32'b0;
+            dwt_pending_value_q         <= 32'b0;
+            dwt_pending_pc_q            <= 32'b0;
+            dwt_pending_size_q          <= 2'b0;
+        end else begin
+            debug_instruction_retired_q <= 1'b0;
+            if (instruction_accept && !exception_select_valid) begin
+                debug_instruction_retired_q <= 1'b1;
+                debug_retire_pc_q <= instruction_pc;
+            end
+
+            if (fetch_redirect_valid) begin
+                fpb_breakpoint_hit_q <= 1'b0;
+                fpb_event_sent_q     <= 1'b0;
+            end else if (fetch_instr_req && fetch_request_first) begin
+                fpb_breakpoint_hit_q <= fpb_breakpoint_valid;
+                fpb_event_sent_q     <= 1'b0;
+            end else if (instruction_valid && fpb_breakpoint_hit_q &&
+                         !fpb_event_sent_q) begin
+                fpb_event_sent_q <= 1'b1;
+            end
+
+            dwt_data_access_q <= 1'b0;
+            if (regular_data_bus_start) begin
+                dwt_access_pending_q  <= 1'b1;
+                dwt_pending_write_q   <= bus_write_enable;
+                dwt_pending_address_q <= bus_address;
+                dwt_pending_value_q   <= bus_write_data;
+                dwt_pending_pc_q      <= (core_state_q == CORE_READY)
+                                       ? instruction_pc
+                                       : fault_return_pc_q;
+                dwt_pending_size_q    <= bus_access_size;
+            end
+
+            if (dwt_access_pending_q && (bus_done || bus_error)) begin
+                dwt_access_pending_q <= 1'b0;
+                if (bus_done) begin
+                    dwt_data_access_q  <= 1'b1;
+                    dwt_data_write_q   <= dwt_pending_write_q;
+                    dwt_data_address_q <= dwt_pending_address_q;
+                    dwt_data_value_q   <= dwt_pending_write_q
+                                        ? dwt_pending_value_q
+                                        : bus_read_data;
+                    dwt_data_pc_q      <= dwt_pending_pc_q;
+                    dwt_data_size_q    <= dwt_pending_size_q;
+                end
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------------
+    // Internal DWT/FPB window and compact trace integration.
+    // ---------------------------------------------------------------------
+    m3_system_debug system_debug (
+        .clk(clk),
+        .reset_n(reset_n),
+        .write_enable(system_debug_write_enable),
+        .read_enable(system_debug_read_enable),
+        .address((debug_ppb_accept && debug_ppb_is_system_debug)
+                 ? debug_ppb_paddr : memory_effective_address_comb),
+        .write_data((debug_ppb_accept && debug_ppb_is_system_debug)
+                    ? debug_ppb_pwdata : rf_data_c),
+        .write_strobes((debug_ppb_accept && debug_ppb_is_system_debug)
+                       ? debug_ppb_pstrb : scs_write_strobes),
+        .read_data(system_debug_read_data),
+        .core_running(!debug_halted_q && !debug_halt_pending_q),
+        .core_halted(debug_halted_q),
+        .instruction_retire(debug_instruction_retired_q),
+        .instruction_pc(debug_retire_pc_q),
+        .data_access(dwt_data_access_q),
+        .data_write(dwt_data_write_q),
+        .data_address(dwt_data_address_q),
+        .data_size(dwt_data_size_q),
+        .data_value(dwt_data_value_q),
+        .fetch_address(fetch_instr_addr),
+        .watchpoint_request(dwt_watchpoint_request),
+        .watchpoint_pc(dwt_watchpoint_pc),
+        .dwt_event_valid(dwt_event_valid),
+        .dwt_event_kind(dwt_event_kind),
+        .dwt_event_pc(dwt_event_pc),
+        .dwt_event_address(dwt_event_address),
+        .dwt_event_data(dwt_event_data),
+        .fpb_breakpoint_valid(fpb_breakpoint_valid),
+        .fpb_breakpoint_address(fpb_breakpoint_address),
+        .fpb_remap_valid(fpb_remap_valid),
+        .fpb_remap_address(fpb_remap_address)
+    );
+
+    wire fpb_breakpoint_present =
+        instruction_valid && fpb_breakpoint_hit_q &&
+        (boot_phase_q == BOOT_RUN) && !debug_halted_q;
+    wire fpb_breakpoint_event =
+        fpb_breakpoint_present && !fpb_event_sent_q;
+    wire hardfault_catch_request =
+        debug_vector_catch_active[10] &&
+        exception_select_valid &&
+        (exception_select_number == 9'd3);
+    wire memmanage_catch_request =
+        debug_vector_catch_active[4] &&
+        exception_select_valid &&
+        (exception_select_number == 9'd4);
+    wire reset_catch_request =
+        debug_vector_catch_active[0] &&
+        (boot_phase_q == BOOT_PC) && bus_done && !bus_error;
+    wire vector_catch_event =
+        hardfault_catch_request || memmanage_catch_request ||
+        reset_catch_request;
+
+    assign debug_event_raw =
+        fpb_breakpoint_event || dwt_watchpoint_request ||
+        vector_catch_event;
+    assign debug_event_halt =
+        debug_enable_active && debug_event_raw &&
+        !debug_halted_q && !debug_halt_pending_q &&
+        !debug_step_active_q && !debug_resume_request &&
+        !debug_step_request;
+
+    assign debug_event_valid = debug_event_raw;
+    assign debug_event_kind =
+        fpb_breakpoint_event ? DEBUG_EVENT_FPB :
+        dwt_watchpoint_request ? DEBUG_EVENT_DWT :
+        reset_catch_request ? DEBUG_EVENT_RESET :
+        memmanage_catch_request ? DEBUG_EVENT_MEMMANAGE :
+        hardfault_catch_request ? DEBUG_EVENT_HARDFAULT :
+        3'b0;
+    assign debug_event_pc =
+        fpb_breakpoint_event ? fpb_breakpoint_address :
+        dwt_watchpoint_request ? dwt_watchpoint_pc :
+        reset_catch_request ? architectural_pc_q :
+        exception_select_valid ? fault_return_pc_q :
+        instruction_pc;
+    assign debug_event_address =
+        (dwt_watchpoint_request && dwt_data_access_q)
+        ? dwt_data_address_q : 32'b0;
+    assign debug_event_data =
+        (dwt_watchpoint_request && dwt_data_access_q)
+        ? dwt_data_value_q : 32'b0;
+
+    wire trace_exception_event =
+        exception_vector_complete || exception_unstack_complete;
+    wire [8:0] trace_exception_number =
+        exception_vector_complete ? exception_number_q :
+                                     current_exception;
+
+    m3_trace_unit trace_unit (
+        .clk(clk),
+        .reset_n(reset_n),
+        .enable(debug_trace_enable_active),
+        .instruction_retire(debug_instruction_retired_q),
+        .instruction_pc(debug_retire_pc_q),
+        .exception_event(trace_exception_event),
+        .exception_enter(exception_vector_complete),
+        .exception_number(trace_exception_number),
+        .watchpoint_event(dwt_watchpoint_request),
+        .watchpoint_pc(dwt_watchpoint_pc),
+        .fpb_event(fpb_breakpoint_event),
+        .fpb_pc(fpb_breakpoint_address),
+        .dwt_event(dwt_event_valid),
+        .dwt_kind(dwt_event_kind),
+        .dwt_pc(dwt_event_pc),
+        .dwt_address(dwt_event_address),
+        .dwt_data(dwt_event_data),
+        .trace_valid(trace_valid),
+        .trace_ready(trace_ready_active),
+        .trace_kind(trace_kind),
+        .trace_pc(trace_pc),
+        .trace_address(trace_address),
+        .trace_data(trace_data),
+        .trace_exception(trace_exception),
+        .overflow()
+    );
 
     // ---------------------------------------------------------------------
     // Instruction-boundary controller.
@@ -1907,8 +2345,8 @@ module cortex_m3_core (
                 debug_step_active_q  <= 1'b1;
                 debug_step_waiting_q <= 1'b0;
             end else begin
-                if (debug_halt_request && !debug_halted_q &&
-                    !debug_step_active_q)
+                if ((debug_halt_request || debug_event_halt) &&
+                    !debug_halted_q && !debug_step_active_q)
                     debug_halt_pending_q <= 1'b1;
 
                 if (debug_step_active_q && instruction_accept) begin

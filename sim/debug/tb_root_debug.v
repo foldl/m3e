@@ -34,6 +34,10 @@ module tb_root_debug;
     wire        reg_access_write;
     wire [6:0]  reg_selector;
     wire [31:0] reg_write_data;
+    wire        debug_enable;
+    wire        trace_enable;
+    wire [10:0] vector_catch;
+    wire        debug_event_valid;
 
     reg         psel;
     reg         penable;
@@ -78,6 +82,20 @@ module tb_root_debug;
         .debug_reg_access_write(reg_access_write),
         .debug_reg_selector(reg_selector),
         .debug_reg_write_data(reg_write_data),
+        .debug_enable(debug_enable),
+        .debug_trace_enable(trace_enable),
+        .debug_vector_catch(vector_catch),
+        .debug_ppb_psel(1'b0),
+        .debug_ppb_penable(1'b0),
+        .debug_ppb_pwrite(1'b0),
+        .debug_ppb_paddr(32'b0),
+        .debug_ppb_pwdata(32'b0),
+        .debug_ppb_pstrb(4'b0),
+        .debug_ppb_pready(),
+        .debug_ppb_prdata(),
+        .debug_ppb_pslverr(),
+        .trace_ready(1'b0),
+        .debug_event_valid(debug_event_valid),
         .sleep(sleep),
         .lockup(lockup),
         .fault(fault),
@@ -105,13 +123,17 @@ module tb_root_debug;
         .core_retire(core_retired),
         .core_reg_ready(core_reg_ready),
         .core_reg_data(core_reg_read_data),
+        .debug_event_valid(debug_event_valid),
         .halt_request(halt_request),
         .resume_request(resume_request),
         .step_request(step_request),
         .reg_access_valid(reg_access_valid),
         .reg_access_write(reg_access_write),
         .reg_selector(reg_selector),
-        .reg_write_data(reg_write_data)
+        .reg_write_data(reg_write_data),
+        .debug_enable(debug_enable),
+        .trace_enable(trace_enable),
+        .vector_catch(vector_catch)
     );
 
     m3_memory_model #(

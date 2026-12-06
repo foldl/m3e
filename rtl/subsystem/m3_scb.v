@@ -26,6 +26,8 @@ module m3_scb #(
     input  wire [31:0] hfsr_set_value,
     input  wire [31:0] mmfar_value,
     input  wire        mmfar_valid,
+    input  wire        mmfar_valid_clear,
+    input  wire        memfault_set,
     input  wire [31:0] bfar_value,
     input  wire        bfar_valid,
 
@@ -36,7 +38,11 @@ module m3_scb #(
     output wire        sleepdeep,
     output wire        sevonevent,
     output wire [2:0]  fault_enables,
-    output wire [23:0] shpr_priorities
+    output wire [23:0] shpr_priorities,
+    output wire [31:0] shcsr_value,
+    output wire [31:0] cfsr_value,
+    output wire        memfault_pending,
+    output wire        memfault_active
 );
     localparam [11:0] CPUID_OFFSET  = 12'hD00;
     localparam [11:0] ICSR_OFFSET   = 12'hD04;
@@ -83,6 +89,10 @@ module m3_scb #(
     assign shpr_priorities = {shpr3_q[23:0],
                               shpr2_q[23:0],
                               shpr1_q[23:0]};
+    assign shcsr_value     = shcsr_q;
+    assign cfsr_value      = cfsr_q;
+    assign memfault_pending = shcsr_q[13];
+    assign memfault_active  = shcsr_q[0];
 
     always @* begin
         case (register_offset)
@@ -135,8 +145,21 @@ module m3_scb #(
         end else begin
             // Fault status bits are additive externally and W1C from software.
             if (fault_status_set) begin
-                cfsr_q <= cfsr_q | cfsr_set_value;
+                cfsr_q <= cfsr_q | cfsr_set_value |
+                          (mmfar_valid ? 32'h0000_0080 : 32'b0);
                 hfsr_q <= hfsr_q | hfsr_set_value;
+            end
+            if (mmfar_valid)
+                cfsr_q[7] <= 1'b1;
+            if (mmfar_valid_clear)
+                cfsr_q[7] <= 1'b0;
+            if (memfault_set)
+                shcsr_q[13] <= 1'b1;
+            if (current_exception == 9'd4) begin
+                shcsr_q[13] <= 1'b0;
+                shcsr_q[0]  <= 1'b1;
+            end else if (memfault_active && (current_exception != 9'd4)) begin
+                shcsr_q[0] <= 1'b0;
             end
 
             if (write_enable) begin
@@ -160,11 +183,23 @@ module m3_scb #(
                     SHPR1_OFFSET: shpr1_q <= write_data & 32'hFFFF_FFFF;
                     SHPR2_OFFSET: shpr2_q <= write_data & 32'hFFFF_FFFF;
                     SHPR3_OFFSET: shpr3_q <= write_data & 32'hFFFF_FFFF;
-                    SHCSR_OFFSET: shcsr_q <= write_data & 32'h0007_0000;
-                    CFSR_OFFSET: cfsr_q <= (cfsr_q &
-                        ~write_data) | (fault_status_set ? cfsr_set_value : 32'b0);
+                    SHCSR_OFFSET: shcsr_q <=
+                        (shcsr_q & ~32'h0007_2001) |
+                        (write_data & 32'h0007_2001);
+                    CFSR_OFFSET: begin
+                        cfsr_q[7:0] <=
+                            ((cfsr_q[7:0] & ~write_data[7:0]) |
+                             (fault_status_set ? cfsr_set_value[7:0] : 8'b0) |
+                             (mmfar_valid ? 8'h80 : 8'h00)) &
+                            ~{7'b0, mmfar_valid_clear};
+                        cfsr_q[31:8] <=
+                            (cfsr_q[31:8] & ~write_data[31:8]) |
+                            (fault_status_set ?
+                             cfsr_set_value[31:8] : 24'b0);
+                    end
                     HFSR_OFFSET: hfsr_q <= (hfsr_q &
-                        ~write_data) | (fault_status_set ? hfsr_set_value : 32'b0);
+                        ~write_data) | (fault_status_set ?
+                                        hfsr_set_value : 32'b0);
                     MMFAR_OFFSET: mmfar_q <= write_data;
                     BFAR_OFFSET: bfar_q <= write_data;
                     AFSR_OFFSET: afsr_q <= write_data;

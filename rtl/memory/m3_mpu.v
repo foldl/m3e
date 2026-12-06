@@ -111,6 +111,24 @@ module m3_mpu (
         end
     endfunction
 
+    function [31:0] default_memory_attributes;
+        input [31:0] address;
+        begin
+            // ARMv7-M default map: Normal WT, Normal WB-WA, or Device/System.
+            // XN is bit[28], S bit[18], C bit[17], B bit[16].
+            case (address[31:29])
+                3'b000: default_memory_attributes = 32'h0002_0000; // Code WT
+                3'b001: default_memory_attributes = 32'h0003_0000; // SRAM WB
+                3'b010: default_memory_attributes = 32'h1000_0000; // Device
+                3'b011: default_memory_attributes = 32'h0003_0000; // RAM WB
+                3'b100: default_memory_attributes = 32'h0002_0000; // RAM WT
+                3'b101: default_memory_attributes = 32'h1004_0000; // Shared device
+                3'b110: default_memory_attributes = 32'h1000_0000; // Device
+                default: default_memory_attributes = 32'h1004_0000; // System
+            endcase
+        end
+    endfunction
+
     // Use explicit array-element sensitivities.  Icarus warns when @*
     // subscribes to every word of an unpacked stored array, and the complete
     // list also documents every register that can affect the read data.
@@ -153,8 +171,8 @@ module m3_mpu (
     ) begin
         instruction_hit = 1'b0;
         data_hit = 1'b0;
-        instruction_attr = 32'h0002_0000; // Default normal cacheable.
-        data_attr = 32'h0002_0000;
+        instruction_attr = default_memory_attributes(instruction_address);
+        data_attr = default_memory_attributes(data_address);
 
         for (check_region_index = 0;
              check_region_index < REGION_COUNT;
@@ -214,7 +232,7 @@ module m3_mpu (
         high_priority_handler or privileged or data_write
     ) begin
         if (!mpu_active) begin
-            instruction_allowed_q = 1'b1;
+            instruction_allowed_q = !instruction_attr[28];
             data_allowed_q = 1'b1;
         end else if (instruction_hit) begin
             instruction_allowed_q =
@@ -222,7 +240,7 @@ module m3_mpu (
                 read_permitted(instruction_attr[26:24], privileged);
         end else begin
             instruction_allowed_q =
-                privdefena_q && privileged;
+                privdefena_q && privileged && !instruction_attr[28];
         end
 
         if (!mpu_active) begin
@@ -238,13 +256,12 @@ module m3_mpu (
 
     assign instruction_allowed = instruction_allowed_q;
     assign instruction_fault = instruction_access && !instruction_allowed_q;
-    assign instruction_cacheable =
-        mpu_active ? instruction_attr[17] : 1'b1;
+    assign instruction_cacheable = instruction_attr[17];
     assign data_allowed = data_allowed_q;
     assign data_fault = data_access && !data_allowed_q;
-    assign data_cacheable = mpu_active ? data_attr[17] : 1'b1;
-    assign data_bufferable = mpu_active ? data_attr[16] : 1'b0;
-    assign data_shareable = mpu_active ? data_attr[18] : 1'b0;
+    assign data_cacheable = data_attr[17];
+    assign data_bufferable = data_attr[16];
+    assign data_shareable = data_attr[18];
     assign data_tex = mpu_active ? data_attr[21:19] : 3'b000;
 
     always @(posedge clk or negedge reset_n) begin

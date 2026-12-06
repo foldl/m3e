@@ -47,6 +47,7 @@ module tb_m3_debug_unit;
         .core_retire(core_retire),
         .core_reg_ready(core_reg_ready),
         .core_reg_data(core_reg_data),
+        .debug_event_valid(1'b0),
         .halt_request(halt_request),
         .resume_request(resume_request),
         .step_request(step_request),
@@ -189,7 +190,7 @@ module tb_m3_debug_unit;
         // DEMCR byte writes and readback.
         apb_write(12'hDFC, 32'h0100_0401);
         apb_read(12'hDFC, read_value, read_error);
-        if (read_error || read_value != 32'h0100_0400) begin
+        if (read_error || read_value != 32'h0100_0401) begin
             $display("FAIL: DEMCR readback value=%08h err=%b",
                      read_value, read_error);
             failures = failures + 1;

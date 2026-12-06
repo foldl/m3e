@@ -1,4 +1,4 @@
-# M3E-2 Simulation Guide
+# M3E-3 Simulation Guide
 
 ## Toolchain
 
@@ -10,42 +10,94 @@ sudo apt-get update
 sudo apt-get install iverilog make
 ```
 
-No FPGA toolchain is required.
+No FPGA toolchain is required. The ignored local `runtime/` directory is not
+used by the build or test contract.
 
 ## Commands
 
-Run the complete unit, smoke, and program regression:
-
-```bash
-make test
-```
-
-The component targets are:
+From a Bash or WSL shell at the repository root:
 
 ```bash
 make test-unit
 make test-smoke
 make test-regression
-```
-
-`make test-unit` runs the directed leaf/subsystem tests. `make test-smoke`
-runs the bounded `tb_cortex_m3_core` smoke simulation. `make test-regression`
-runs the full `scripts/run_regression.sh` list, including the unit tests,
-program-level tests, debug/MPU tests, and the cached AXI/APB plus shared-memory
-coherence SoC programs.
-
-Run warning-enabled Icarus syntax and elaboration checks with:
-
-```bash
+make test
 make lint
 ```
 
-The lint target elaborates the collected RTL, then explicitly elaborates
-`cortex_m3_core` and `cortex_m3_soc`.
+The Make targets map to:
+
+| Target | Command | Coverage |
+|---|---|---|
+| `test-unit` | `bash scripts/run_unit_tests.sh` | Directed leaf and subsystem benches |
+| `test-smoke` | `bash scripts/run_tests.sh` | Bounded `tb_cortex_m3_core` smoke run |
+| `test-regression` | `bash scripts/run_regression.sh` | Full directed integration and program list |
+| `test` | all three target groups | Unit, smoke, and regression |
+| `lint` | `bash scripts/lint_rtl.sh` | Warning-enabled syntax/elaboration plus explicit core/SoC roots |
+
+The regression list includes M3E-1/M3E-2 programs and M3E-3 cache, burst-AXI,
+MemManage, DWT/FPB/trace, SWJ-DP/MEM-AP, write-back SRAM, cache coherence,
+cached AXI/APB SoC, and MPU-fault benches.
 
 On Windows without native Icarus, `.\scripts\run_tests.ps1` delegates to
 `make test` in Ubuntu WSL. With native `iverilog`/`vvp`, that helper currently
 runs the smoke simulation only.
+
+## Focused Direct Commands
+
+The following commands bypass `make` for a focused debug:
+
+```bash
+# Precise MemManage vector-4 delivery and escalation.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_root_memmanage \
+    -o /tmp/tb_root_memmanage.vvp \
+    rtl/*.v rtl/core/*.v rtl/debug/*.v rtl/memory/*.v \
+    rtl/subsystem/*.v rtl/bus/*.v rtl/cache/*.v \
+    sim/m3_memory_model.v sim/tb_root_memmanage.v
+vvp /tmp/tb_root_memmanage.vvp
+
+# Associative/LRU and WB-WA/WT cache behavior.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_m3_data_cache \
+    -o /tmp/tb_m3_data_cache.vvp \
+    sim/cache/tb_m3_data_cache.v rtl/cache/m3_data_cache.v
+vvp /tmp/tb_m3_data_cache.vvp
+
+# AXI4 INCR burst protocol, ordering, and errors.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_m3_axi4_burst_master \
+    -o /tmp/tb_m3_axi4_burst_master.vvp \
+    sim/bus/tb_m3_axi4_burst_master.v \
+    sim/m3_axi4_burst_memory_model.v \
+    rtl/bus/m3_axi4_burst_master.v
+vvp /tmp/tb_m3_axi4_burst_master.vvp
+
+# Core DWT/FPB/trace/vector-catch integration.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_m3_core_debug \
+    -o /tmp/tb_m3_core_debug.vvp \
+    rtl/*.v rtl/core/*.v rtl/debug/*.v rtl/memory/*.v \
+    rtl/subsystem/*.v rtl/bus/*.v rtl/cache/*.v \
+    sim/m3_memory_model.v sim/debug/tb_m3_core_debug.v
+vvp /tmp/tb_m3_core_debug.vvp
+
+# Physical SWD/JTAG SWJ-DP and MEM-AP protocol.
+iverilog -g2005 -Wall -I rtl -I sim -I sim/debug -s tb_m3_swj_dp \
+    -o /tmp/tb_m3_swj_dp.vvp \
+    sim/debug/tb_m3_swj_dp.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+vvp /tmp/tb_m3_swj_dp.vvp
+
+# SoC cached AXI/APB, debug routing, and trace boundary.
+iverilog -g2005 -Wall -I rtl -I sim -I sim/debug -s tb_m3_soc \
+    -o /tmp/tb_m3_soc.vvp \
+    rtl/*.v rtl/core/*.v rtl/debug/*.v rtl/memory/*.v \
+    rtl/subsystem/*.v rtl/bus/*.v rtl/cache/*.v \
+    sim/m3_memory_model.v sim/m3_axi_shared_memory_model.v \
+    sim/m3_axi4_burst_memory_model.v sim/m3_apb_test_reg.v \
+    sim/tb_m3_soc.v
+vvp /tmp/tb_m3_soc.vvp +MEMFILE=tests/soc_cache_axi_apb.hex
+```
+
+The shared `run_regression.sh` wrapper supplies the required memory models and
+plusargs, so prefer `make test-regression` for a complete run.
 
 ## Memory and Bus Models
 
@@ -55,20 +107,19 @@ The testbenches use:
   configurable wait states, little-endian byte lanes, injected errors, and a
   warning-free loader for byte-per-line hex files with optional `@address`
   directives;
-- `sim/m3_axi_memory_model.v`: AXI4-Lite memory with wait states and
-  byte-strobe writes, using the same hex-image loader;
-- `sim/m3_axi_shared_memory_model.v`: shared instruction/data AXI memory for
-  cache-coherence tests;
-- `sim/m3_apb_test_reg.v`: simple immediate-response APB register used by the
-  SoC integration test.
+- `sim/m3_axi_shared_memory_model.v`: shared full-AXI4 memory for cache and SoC
+  tests, including burst attributes, 4 KiB checks, AW/W order, and injected
+  read/write errors;
+- `sim/m3_axi4_burst_memory_model.v`: focused full-AXI4 burst slave;
+- `sim/m3_apb_test_reg.v`: immediate-response APB register for integration;
+  and
+- `sim/debug/m3_dap_apb_memory.v`: APB memory/error target for SWD/JTAG tests.
 
-APB wait-state and `PREADY`/`PSLVERR` coverage is provided by the directed
-bridge test rather than by the SoC's one-register peripheral model.
-
-The core-side memory contract holds request address, write data, and strobes
-stable until `ready` or `error`. AXI writes handshake AW and W independently
-and complete on B; AXI reads complete on R. APB requests remain stable through
-SETUP and ACCESS.
+The core-side contract holds request address, write data, and strobes stable
+until `ready` or `error`. The cache burst contract holds command fields until
+`burst_ready` or `burst_error`. AXI AW/W handshake independently and a write
+completes on B; reads complete on final `RLAST`. APB requests remain stable
+through SETUP and ACCESS.
 
 ## Unit Coverage
 
@@ -78,52 +129,59 @@ The `make test-unit` flow covers:
   decoder, ALU, multiplier, and divider;
 - NVIC, SysTick, SCB, exception arbiter, and SCS;
 - CoreDebug register/control unit;
-- instruction and data caches, including hit/miss, bypass, wait states,
-  invalidation, write-through, partial writes, and error propagation;
-- PMSAv7 MPU register/alias behavior, overlap priority, subregions, XN,
-  permissions, background access, and memory attributes;
-- AXI4-Lite and APB adapters, including wait/error behavior.
+- two-way associative instruction and data caches, including hit/miss,
+  LRU conflict replacement, bypass, wait states, line/all maintenance,
+  write-back dirty eviction, write-through, partial writes, and errors;
+- PMSAv7 MPU register/alias behavior, default-map attributes, overlap
+  priority, subregions, XN, permissions, background access, and attributes;
+- full AXI4 burst master and APB burst adapter behavior;
+- DWT, FPB, trace queue, and system-debug register integration; and
+- SWD/JTAG SWJ-DP framing, DP/AP accesses, APB waits/errors, and sticky status.
 
 ## Integrated Program Coverage
 
 The regression includes the M3E-1 instruction and exception programs plus:
 
-- halting debug: DHCSR key handling, halt, architectural register read/write,
-  single-step, and resume;
-- MPU data fault, CFSR fault status, and HardFault entry;
-- cached AXI memory and external APB access in one SoC program;
-- shared instruction/data AXI memory with data-cache write-through and
-  instruction-cache invalidation for a self-modifying-code sequence;
+- CoreDebug halt, register read/write, single-step, and resume;
+- precise MemManage vector-4 data and instruction faults, disabled
+  escalation, BASEPRI masking, nested priority, and later-beat precision;
+- cached AXI/APB memory activity, legacy debug APB, SWD CoreDebug halt/resume,
+  SWD FPB register access, SWD SCS CPUID access, and trace-boundary event
+  emission in `tb_m3_soc`;
+- DWT watchpoints, FPB breakpoints/remap, compact trace, and HardFault vector
+  catch in `tb_m3_core_debug`;
+- WB SRAM write-hit dirtying, ordered clean-then-I-cache-invalidate,
+  Code-region WT self-modifying code, APB-write exclusion, and mid-burst error
+  recovery in `tb_m3_soc_wb_sram`;
+- shared-memory data write-through/write-back coherence in
+  `tb_m3_soc_coherence`;
+- MPU rejection with no AXI or APB transaction in
+  `tb_m3_soc_mpu_fault`; and
 - existing reset, arithmetic, subword/Thumb-2 memory, LDRD/STRD, call-stack,
   IT, SVC, IRQ, SysTick, exclusive, HardFault, and EXC_RETURN tests.
 
-The regression also selects the additional MPU verification benches:
-
-- `sim/tb_root_mpu_instr.v` with `tests/mpu_instr_fault.hex` verifies an
-  instruction-side XN violation, CFSR `IACCVIOL`, and HardFault entry;
-- `sim/tb_m3_soc_mpu_fault.v` verifies a rejected SoC data access sets backend
-  fault status and produces no AXI or APB transaction.
-
-The M3E-2 cache, debug, MPU, and SoC programs pass in the selected regression.
-The complete `make test` result spans the legacy programs as well, so use that
-target as the authoritative full-suite status.
+`make test` is the authoritative full-suite status. The focused M3E-3 benches
+print individual PASS lines such as `PASS: precise MemManage delivery`,
+`PASS: m3_axi4_burst_master`, `PASS: core FPB/DWT/trace/debug integration`,
+and `PASS: cached AXI/APB SoC with debug APB, SWD/JTAG DAP, and trace`.
 
 ## Debugging
 
 Several program tests accept a `+TRACE` plusarg:
 
 ```bash
-vvp sim/out/tb_root_irq.vvp +TRACE
+vvp /tmp/m3_regression/tb_root_irq.vvp +TRACE
 ```
 
 CoreDebug accesses use the SoC debug APB port and the register offsets
 documented in [DEBUG_NOTES.md](DEBUG_NOTES.md). The SoC peripheral APB
-aperture used by integration tests is `0xE0040000-0xE00FFFFF`.
+aperture used by integration tests is `0xE0040000-0xE00FFFFF`. Physical SWD
+and JTAG protocol details are in [DAP_NOTES.md](DAP_NOTES.md).
 
 The smoke test accepts:
 
 ```text
-+MEMFILE=<path>
+ +MEMFILE=<path>
 +MAX_CYCLES=<decimal>
 +RESET_CYCLES=<decimal>
 +EXPECT_FETCH_ADDR=<hex>
@@ -133,7 +191,9 @@ The smoke test accepts:
 ## Coverage Limits
 
 The regression is deterministic and directed; it is not a randomized
-architectural reference-model comparison. It does not cover AXI bursts/IDs,
-multi-master cache coherence, a physical SWD/JTAG DAP, trace, breakpoints, or
-full MemManage exception delivery. See [COMPATIBILITY.md](COMPATIBILITY.md) for
-the complete supported/deferred boundary.
+architectural reference-model comparison. It does not exercise an external
+commercial debug probe, full multi-master cache coherence, commercial
+ETM/ITM/TPIU protocols, DebugMonitor exception delivery, multi-ID/multiple
+outstanding AXI operation, or AP bank/CSW modes beyond the documented DAP
+subset. See [COMPATIBILITY.md](COMPATIBILITY.md) for the complete
+supported/limited boundary.

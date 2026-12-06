@@ -1,8 +1,8 @@
-# M3E-2 Compatibility Matrix
+# M3E-3 Compatibility Matrix
 
-This matrix records the implemented baseline and the remaining differences from
-a commercial Cortex-M3. An item is marked supported only when RTL and a
-directed test exist.
+This matrix records the implemented M3E-3 baseline and the remaining
+differences from a commercial Cortex-M3. An item is marked supported only when
+RTL and directed or integrated verification exist.
 
 ## Core Execution
 
@@ -33,7 +33,7 @@ directed test exist.
 | Byte/halfword/word load/store | Supported |
 | Signed and unprivileged load decoding | Decoder supported; privilege fault behavior partial |
 | LDM/STM, PUSH/POP | Supported |
-| LDRD/STRD | Supported with two sequential word transfers and optional base writeback |
+| LDRD/STRD | Supported with two ordered word transfers and optional base writeback |
 | LDREX/STREX word | Supported with a local exclusive monitor |
 | LDREXB/LDREXH/STREXB/STREXH | Decoder support is conservative; not integration-tested |
 | SXTB/SXTH/UXTB/UXTH, REV family | Supported |
@@ -48,29 +48,56 @@ directed test exist.
 | SVC | Supported and integration-tested |
 | BKPT/UDF | Routed to HardFault |
 
-## M3E-2 Subsystems
+## Caches and Memory Protection
 
 | Feature | Status |
 |---|---|
-| Instruction cache | Supported: direct-mapped, 16 lines x 4 words (256 bytes, 16-byte lines), read-only, line fill on cacheable miss, bypass on non-cacheable/disabled accesses |
-| Data cache | Supported: direct-mapped 256-byte cache, write-through, partial-byte update, read allocation, no write allocation, bypass on non-cacheable/device accesses |
-| Cache controls | Supported: `CCR.IC` and `CCR.DC`, both disabled at reset; MPU/default-map cacheable attributes gate allocation |
-| Instruction/data-cache coherence | Supported in the SoC for CPU data writes: each successful data write invalidates the corresponding instruction-cache line; integration-tested with shared AXI memory |
-| MPU | Supported subset: eight unified PMSAv7 regions, `MPU_TYPE/CTRL/RNR/RBAR/RASR`, RBAR/RASR aliases for regions 0-2, region priority, subregions, AP permissions, XN, `PRIVDEFENA`, and `HFNMIENA` |
-| MPU attributes | Supported: cacheable, bufferable, shareable, and TEX outputs; instruction and data checks occur before cache/bus requests |
-| MPU fault reporting | Supported as HardFault escalation: instruction and data violations set CFSR `IACCVIOL`/`DACCVIOL` and HFSR `FORCED`; rejected data traffic is checked not to reach AXI or APB |
-| MemManage exception delivery and precise MemManage state | Deferred; MPU violations currently use the HardFault path |
-| Halting debug | Supported through CoreDebug `DHCSR/DCRSR/DCRDR/DEMCR` over the SoC debug APB port; halt, resume, single-step, and register read/write are integration-tested |
-| Debug monitor, vector catch, FPB breakpoints, DWT watchpoints | Deferred; DEMCR fields are storage-only where exposed |
-| AXI4-Lite memory | Supported with independent instruction/data masters, one outstanding transaction per master, AW/W independent handshakes, 32-bit data, byte strobes, and non-OKAY response mapping to `error` |
-| APB peripherals | Supported through one APB master, with wait states and `PSLVERR` mapped to `error`; the SoC routes `0xE0040000-0xE00FFFFF` to APB |
-| AXI bursts, multiple IDs/outstanding transactions, write interleaving | Deferred |
+| Instruction cache | Supported: two-way set-associative, 16 sets, 16-byte lines, 32 lines/512 bytes, true LRU; read-only and filled on cacheable miss |
+| Data cache | Supported: two-way set-associative, 16 sets, 16-byte lines, 32 lines/512 bytes, true LRU; WB-WA and WT policies |
+| Data write-back path | Supported: write hits update dirty lines, read/write misses allocate, and dirty LRU victims perform a complete line writeback before fill |
+| Data write-through path | Supported: write hits issue a one-beat bus write before updating the cached line; WT misses bypass without allocation |
+| Cache maintenance | Supported: addressed/all clean, invalidate, and clean-invalidate through held `maint_*` ports; clean preserves validity and clean-invalidate waits for successful writeback |
+| Cache controls | Supported: `CCR.IC` and `CCR.DC`, both disabled at reset; default-map or MPU attributes gate allocation |
+| Default memory map | Enforced when the MPU is disabled/background: top-bit `000` Code and `100` RAM are Normal WT cacheable; `001` SRAM and `011` RAM are Normal WB cacheable+bufferable; `010`/`110` Device, `101` Shared Device, and `111` System are non-cacheable; all Device/System ranges are instruction-XN |
+| Write policy selection | Explicit cacheable+bufferable MPU attributes select WB-WA; non-bufferable cacheable regions use WT; APB accesses bypass allocation |
+| Instruction/data-cache coherence | Supported for one CPU master: successful non-APB data writes clean dirty data first and then invalidate the matching I-cache line; unit and SoC tests cover WB and WT self-modifying code |
+| Multi-master hardware coherence | Not implemented; there is no interconnect snoop, maintenance broadcast, or external cache-mailbox protocol |
+| MPU | Supported subset: eight unified PMSAv7 regions, `MPU_TYPE/CTRL/RNR/RBAR/RASR`, RBAR/RASR aliases for regions 0-2, overlap priority, subregions, AP permissions, XN, `PRIVDEFENA`, and `HFNMIENA` |
+| MPU attributes | Supported: cacheable, bufferable, shareable, and TEX outputs; default-map attributes remain visible with the MPU programmed off, and checks occur before cache/bus requests |
+| Precise MemManage delivery | Supported: enabled MPU faults enter vector 4 with instruction-level return PC; data faults capture `MMFAR` and `MMARVALID`, instruction faults report `IACCVIOL`, and `SHCSR.MEMFAULTPENDED/MEMFAULTACT` track entry and exit |
+| HardFault escalation | Supported: disabled or priority-blocked MemManage sets `HFSR.FORCED` and enters HardFault without normal MemManage active state |
+| Fault precision for multi-beat data | Partial architectural precision: `MMFAR` identifies the rejected beat and the stacked PC restarts the instruction, but earlier allowed beats may already have reached memory |
+
+## Debug and Trace
+
+| Feature | Status |
+|---|---|
+| Halting debug | Supported through CoreDebug `DHCSR/DCRSR/DCRDR/DEMCR`; halt, resume, single-step, and architectural register read/write are integration-tested |
+| DWT | Supported subset: four comparators, address masks, instruction-PC and data watch matches, comparator match status, cycle counter, and PC sample |
+| FPB | Supported: four version-2 comparators, halfword-granular breakpoints, FP_CTRL key/control, and word-granular Code-to-SRAM remap |
+| Core trace | Supported: four-entry compact event queue for retire, exception entry/exit, watchpoint, FPB, and DWT events, exposed on SoC `trace_*` pins and gated by `DEMCR.TRCENA` |
+| Vector catch | Supported: HardFault, MemManage, and core reset-catch matching from `DEMCR`; halting requires `DHCSR.C_DEBUGEN` |
+| Physical debug transport | Supported subset: SWD and JTAG SWJ-DP with DPIDR/ABORT/CTRL-STAT/SELECT/RDBUFF, one word-only MEM-AP with CSW/TAR/DRW, and an APB master routed to CoreDebug, DWT/FPB, and SCS |
+| DebugMonitor exception delivery | Not implemented; `DEMCR.MON_EN` and monitor controls are exposed but do not create a Monitor exception |
+| Integrated reset catch | Core logic is present, but `cortex_m3_soc` resets CoreDebug and the core together; integrated use needs retained debug controls across reset |
+| Commercial ETM/ITM/TPIU | Not implemented; the trace interface is an educational event stream |
+
+## Buses and SoC
+
+| Feature | Status |
+|---|---|
+| Instruction/data AXI4 masters | Supported: independent read-only instruction and read/write data full AXI4 INCR masters |
+| AXI burst subset | Supported: one to four 32-bit beats, `AxSIZE=2`, `AxBURST=INCR`, one-bit IDs fixed to zero, byte strobes, `WLAST`/`RLAST`, AW/W in either order, and non-OKAY response to burst error |
+| Outstanding/interleaving | One outstanding transaction per AXI master; no multi-ID operation or write interleaving |
+| AXI4-Lite | Legacy standalone bridge remains available but is not instantiated on either SoC cache path |
+| APB peripherals | Supported through one APB burst adapter/master at `0xE0040000-0xE00FFFFF`, with wait states and `PSLVERR` mapped to burst error |
+| Debug APB | Supported: legacy `dbg_*` and SWJ-DP/MEM-AP share an arbitrated debug router; CoreDebug, DWT/FPB, and SCS are routed by normalized address, with DAP priority |
 
 ## Exceptions and System Control
 
 | Feature | Status |
 |---|---|
-| Reset, SVC, HardFault, 16 external IRQs | Supported |
+| Reset, NMI selection, HardFault, MemManage, SVC, 16 external IRQs | Supported subset |
 | PendSV and SysTick pending/priority | Supported through SCS |
 | Vector table and VTOR | Supported |
 | 8-byte-aligned basic stacking frame | Supported |
@@ -83,45 +110,40 @@ directed test exist.
 | Interruptible/continuable LDM/STM | Not implemented; instructions restart at an instruction boundary |
 | Exception return through LDR to PC | Supported for F1/F9/FD EXC_RETURN |
 | Exception return through POP to PC | Follow-on integration work |
-| Fault address/status precision | Partial; CFSR/HFSR hooks and HardFault entry exist |
 | 16 external interrupt enable/pending/active/priority registers | Supported |
 | Level-sensitive IRQ assertion | Supported |
 | SysTick 24-bit timer | Supported |
-| SCB CPUID, ICSR, VTOR, AIRCR, SCR, CCR, SHPR, SHCSR, fault status | Supported subset |
+| SCB CPUID, ICSR, VTOR, AIRCR, SCR, CCR, SHPR, SHCSR, CFSR/HFSR/MMFAR | Supported subset |
+| Derived stacking/unstacking MemManage faults | Not implemented; `MSTKERR/MUNSTKERR` are not generated by frame accesses |
 
-## Deliberately Deferred
+## Important Remaining Limits
 
-| Feature | Decision |
-|---|---|
-| Floating-point extension | Unsupported |
-| DSP parallel arithmetic | Unsupported |
-| Coprocessors | Unsupported except for control-register/personality accesses where applicable |
-| Branch prediction | Not implemented |
-| Associative caches, write-back dirty eviction, cache maintenance broadcasts | Deferred |
-| Full MemManage exception delivery | Deferred; MPU violations currently escalate as HardFault |
-| FPB breakpoints, DWT watchpoints, ETM, ITM, TPIU, SW/JTAG-DP | Deferred |
-| FPGA synthesis, timing closure, board download | Explicitly out of this stage |
-
-## Important Behavioral Limits
-
-- Memory handshake traffic uses aligned 32-bit word addresses with byte-lane
-  strobes. Byte and halfword data accesses are extracted from the containing
-  word.
+- Memory accesses use aligned 32-bit bus words with byte-lane strobes. Byte
+  and halfword data accesses are extracted from the containing word.
 - Unaligned word accesses are not split across bus transactions.
-- Dual transfers are performed as two ordered word transactions and are
-  restarted rather than continued after an injected bus fault.
+- Dual transfers use two ordered word transactions and restart the incomplete
+  instruction after a fault; completed beats are not rolled back.
 - The core uses an educational instruction-boundary controller rather than the
   exact r2p0 prefetch/store-buffer pipeline.
 - Unsupported encodings raise HardFault instead of silently executing a
   different instruction.
-- The SoC caches are direct-mapped, non-write-allocate, and have no external
-  coherence protocol or multi-master cache-maintenance broadcast.
-- A later multi-beat or dual-beat MPU violation suppresses the rejected beat
-  and remaining beats, but earlier completed beats may remain visible and the
-  stacked return PC identifies the incomplete instruction. Precise MemManage
-  reporting for multi-cycle instructions is deferred.
+- Multi-beat MPU faults suppress the rejected beat and remaining beats, but
+  earlier completed beats remain visible. `MMFAR` names the rejected beat
+  while the stacked PC restarts the incomplete instruction.
 - Unprivileged PPB/SCS stores are blocked by entering HardFault, but a
-  dedicated SCS access-fault status code is not yet reported.
-- CoreDebug is reachable through the debug APB port; a physical SWD/JTAG Debug
-  Access Port transport is not implemented.
-
+  dedicated SCS access-fault status code is not reported.
+- `FAULTMASK` is not a substitute for `HFNMIENA`, and architectural
+  priority--1 unrecoverable lockup behavior is not modeled.
+- AXI IDs beyond one bit, more than one outstanding transaction per master,
+  write interleaving, and interconnect-level cache coherence are not
+  implemented.
+- The DAP implements DP bank zero and one word-only APB MEM-AP. It has no ROM
+  table, AP banking beyond zero, AP `IDR` via bank `F`, byte/halfword transfers,
+  packed transfers, HABORT sideband, or physical two-/four-wire pin switching.
+- SWD/JTAG APB access reaches CoreDebug, the DWT/FPB system-debug PPB window,
+  and SCS/MPU. It does not provide a general system-memory AP or an AP window
+  outside the documented PPB apertures.
+- DebugMonitor exception delivery, commercial ETM/ITM/TPIU, and full
+  multi-counter DWT behavior remain absent.
+- FPGA synthesis, timing closure, vendor I/O pads, and board download are
+  outside this stage.

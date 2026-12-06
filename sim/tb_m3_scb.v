@@ -16,6 +16,8 @@ module tb_m3_scb;
     reg  [31:0] hfsr_set_value;
     reg  [31:0] mmfar_value;
     reg         mmfar_valid;
+    reg         mmfar_valid_clear;
+    reg         memfault_set;
     reg  [31:0] bfar_value;
     reg         bfar_valid;
     wire [31:0] vtor;
@@ -26,6 +28,10 @@ module tb_m3_scb;
     wire        sevonevent;
     wire [2:0]  fault_enables;
     wire [23:0] shpr_priorities;
+    wire [31:0] shcsr_value;
+    wire [31:0] cfsr_value;
+    wire        memfault_pending;
+    wire        memfault_active;
 
     integer failures;
 
@@ -45,6 +51,8 @@ module tb_m3_scb;
         .hfsr_set_value(hfsr_set_value),
         .mmfar_value(mmfar_value),
         .mmfar_valid(mmfar_valid),
+        .mmfar_valid_clear(mmfar_valid_clear),
+        .memfault_set(memfault_set),
         .bfar_value(bfar_value),
         .bfar_valid(bfar_valid),
         .vtor(vtor),
@@ -54,7 +62,11 @@ module tb_m3_scb;
         .sleepdeep(sleepdeep),
         .sevonevent(sevonevent),
         .fault_enables(fault_enables),
-        .shpr_priorities(shpr_priorities)
+        .shpr_priorities(shpr_priorities),
+        .shcsr_value(shcsr_value),
+        .cfsr_value(cfsr_value),
+        .memfault_pending(memfault_pending),
+        .memfault_active(memfault_active)
     );
 
     always #5 clk = ~clk;
@@ -88,6 +100,8 @@ module tb_m3_scb;
         hfsr_set_value = 32'b0;
         mmfar_value = 32'b0;
         mmfar_valid = 1'b0;
+        mmfar_valid_clear = 1'b0;
+        memfault_set = 1'b0;
         bfar_value = 32'b0;
         bfar_valid = 1'b0;
         failures = 0;
@@ -139,6 +153,47 @@ module tb_m3_scb;
         #1;
         if (read_data !== 32'b0) begin
             $display("FAIL: CFSR W1C");
+            failures = failures + 1;
+        end
+
+        scb_write(12'hD24, 32'h0007_0000);
+        if (fault_enables !== 3'b111 ||
+            shcsr_value[18:16] !== 3'b111) begin
+            $display("FAIL: SHCSR fault enables");
+            failures = failures + 1;
+        end
+
+        memfault_set = 1'b1;
+        @(negedge clk);
+        memfault_set = 1'b0;
+        if (!memfault_pending || !shcsr_value[13]) begin
+            $display("FAIL: SHCSR MemManage pending");
+            failures = failures + 1;
+        end
+
+        current_exception = 9'd4;
+        @(negedge clk);
+        if (memfault_pending || !memfault_active) begin
+            $display("FAIL: SHCSR MemManage active transition");
+            failures = failures + 1;
+        end
+        current_exception = 9'b0;
+        @(negedge clk);
+        if (memfault_active) begin
+            $display("FAIL: SHCSR MemManage active clear");
+            failures = failures + 1;
+        end
+
+        mmfar_value = 32'h0000_1020;
+        mmfar_valid = 1'b1;
+        @(negedge clk);
+        mmfar_valid = 1'b0;
+        register_offset = 12'hD34;
+        #1;
+        if (read_data !== 32'h0000_1020 ||
+            cfsr_value[7] !== 1'b1) begin
+            $display("FAIL: MMFAR capture valid=%b address=%08h",
+                     cfsr_value[7], read_data);
             failures = failures + 1;
         end
 

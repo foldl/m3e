@@ -18,13 +18,21 @@ module tb_m3_scs;
     reg         hardfault_set;
     reg  [31:0] cfsr_set;
     reg  [31:0] hfsr_set;
+    reg         memfault_set;
+    reg  [31:0] mmfar_set_value;
+    reg         mmfar_set_valid;
+    reg         mmfar_valid_clear;
     wire [31:0] vtor;
     wire [31:0] shpr1;
     wire [31:0] shpr2;
     wire [31:0] shpr3;
+    wire [31:0] shcsr;
+    wire [31:0] cfsr;
     wire [31:0] ccr;
+    wire [2:0]  priority_group;
     wire        nmi_pending;
     wire        hardfault_pending;
+    wire        memfault_pending;
     wire        svcall_pending;
     wire        pendsv_pending;
     wire        systick_pending;
@@ -58,13 +66,21 @@ module tb_m3_scs;
         .hardfault_set(hardfault_set),
         .cfsr_set(cfsr_set),
         .hfsr_set(hfsr_set),
+        .memfault_set(memfault_set),
+        .mmfar_set_value(mmfar_set_value),
+        .mmfar_set_valid(mmfar_set_valid),
+        .mmfar_valid_clear(mmfar_valid_clear),
         .vtor(vtor),
         .shpr1(shpr1),
         .shpr2(shpr2),
         .shpr3(shpr3),
+        .shcsr(shcsr),
+        .cfsr(cfsr),
         .ccr(ccr),
+        .priority_group(priority_group),
         .nmi_pending(nmi_pending),
         .hardfault_pending(hardfault_pending),
+        .memfault_pending(memfault_pending),
         .svcall_pending(svcall_pending),
         .pendsv_pending(pendsv_pending),
         .systick_pending(systick_pending),
@@ -124,6 +140,10 @@ module tb_m3_scs;
         hardfault_set = 1'b0;
         cfsr_set = 32'b0;
         hfsr_set = 32'b0;
+        memfault_set = 1'b0;
+        mmfar_set_value = 32'b0;
+        mmfar_set_valid = 1'b0;
+        mmfar_valid_clear = 1'b0;
         failures = 0;
 
         repeat (2) @(negedge clk);
@@ -170,6 +190,64 @@ module tb_m3_scs;
         #1 check_word(32'h0000_0100, read_data, "CFSR set");
         scs_write(12'hD28, 32'h0000_0100);
         #1 check_word(32'h0000_0000, read_data, "CFSR write-one-clear");
+
+        scs_write(12'hD24, 32'h0007_0000);
+        #1 check_word(32'h0007_0000, shcsr, "SHCSR enables");
+
+        @(negedge clk);
+        memfault_set = 1'b1;
+        @(negedge clk);
+        memfault_set = 1'b0;
+        if (!memfault_pending || !shcsr[13]) begin
+            $display("FAIL: MemManage pending state");
+            failures = failures + 1;
+        end
+        register_offset = 12'hD04;
+        #1 check_word(32'h0000_0004, {23'b0, read_data[20:12]},
+                      "ICSR VECTPENDING MemManage");
+
+        current_exception = 9'd4;
+        @(negedge clk);
+        exception_enter_enable = 1'b1;
+        exception_enter_number = 9'd4;
+        @(negedge clk);
+        exception_enter_enable = 1'b0;
+        exception_enter_number = 9'b0;
+        if (memfault_pending || !shcsr[0]) begin
+            $display("FAIL: MemManage pending/active transition");
+            failures = failures + 1;
+        end
+
+        exception_exit_enable = 1'b1;
+        exception_exit_number = 9'd4;
+        @(negedge clk);
+        exception_exit_enable = 1'b0;
+        exception_exit_number = 9'b0;
+        current_exception = 9'b0;
+        if (shcsr[0]) begin
+            $display("FAIL: MemManage active did not clear on exit");
+            failures = failures + 1;
+        end
+
+        cfsr_set = 32'h0000_0002;
+        mmfar_set_value = 32'h0000_1020;
+        mmfar_set_valid = 1'b1;
+        @(negedge clk);
+        cfsr_set = 32'b0;
+        mmfar_set_valid = 1'b0;
+        register_offset = 12'hD28;
+        #1 check_word(32'h0000_0082, cfsr,
+                      "MMFAR valid and DACCVIOL");
+        register_offset = 12'hD34;
+        #1 check_word(32'h0000_1020, read_data, "MMFAR capture");
+
+        cfsr_set = 32'h0000_0001;
+        mmfar_valid_clear = 1'b1;
+        @(negedge clk);
+        cfsr_set = 32'b0;
+        mmfar_valid_clear = 1'b0;
+        #1 check_word(32'h0000_0083, cfsr,
+                      "IACCVIOL clears MMARVALID");
 
         if (failures == 0)
             $display("PASS: m3_scs");

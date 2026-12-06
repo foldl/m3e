@@ -9,10 +9,11 @@ are:
 - `docs/ARMv7-M Architecture Reference Manual.pdf`
 - `docs/Cortex-M3 Technical Reference Manual (r2p0).pdf`
 
-This stage excludes FPGA-specific timing closure, vendor primitives, pin
-constraints, bitstream generation, trace, and a physical JTAG/SWD debug
-transport. These are follow-on work. The implemented M3E-2 extension adds
-caches, an MPU subset, halting debug, and an AXI4-Lite/APB SoC.
+FPGA-specific timing closure, vendor primitives, pin constraints, and
+bitstream generation remain follow-on work. The implemented M3E-3 extension
+adds precise MemManage delivery, associative write-back/write-through caches,
+full AXI4 INCR cache traffic, DWT/FPB/trace integration, and physical SWD/JTAG
+debug access to the SoC debug PPB.
 
 ## Compatibility Target
 
@@ -29,15 +30,17 @@ The first release, called **M3E-1**, targets:
 - A simple ready/valid-style external instruction and data memory interface.
 - Little-endian code and data.
 
-Deliberate M3E-1 reductions retained by the M3E-2 subset, recorded in
-`docs/COMPATIBILITY.md`:
+Deliberate M3E-1 reductions and their current status:
 
 - No branch predictor, store buffer, or speculative fetch.
-- No associative caches, full MemManage delivery, trace, breakpoint/watchpoint
-  hardware, or physical debug transport.
+- M3E-3 adds associative caches, MemManage vector 4, compact trace,
+  FPB breakpoints, DWT watchpoints, and physical SWD/JTAG.
 - No floating-point extension, DSP extension, or coprocessor execution.
 - Cycle timing is functional, not gate-for-gate identical to ARM r2p0.
 - The external bus may be Harvard or unified by wrapping the two ports.
+
+The exact M3E-3 supported/limited boundary is maintained in
+`docs/COMPATIBILITY.md`.
 
 The implementation must execute architecturally valid Cortex-M3 code, report
 unsupported features as faults, and document every remaining deviation.
@@ -201,7 +204,7 @@ M3E-1 is complete when:
 
 ## Current Status
 
-The M3E-2 baseline is integrated:
+The M3E-3 baseline is integrated:
 
 - Phase 0 is complete.
 - Phase 1 is complete for the documented base decoder and scalar datapath.
@@ -213,15 +216,17 @@ The M3E-2 baseline is integrated:
   return through POP-to-PC remain follow-on work.
 - Phase 4 has directed leaf tests plus integrated ALU/memory/call/IT/exception,
   debug, MPU, cached AXI/APB, and shared-memory coherence programs.
-- M3E-2 adds 256-byte direct-mapped I/D caches, an eight-region PMSAv7 MPU
-  subset, halting debug/CoreDebug, and `cortex_m3_soc` with dual AXI4-Lite
-  masters plus external and debug APB ports.
+- M3E-2 added the eight-region PMSAv7 MPU subset, halting debug/CoreDebug, and
+  the initial SoC integration.
+- M3E-3 replaces the direct-mapped/WT cache baseline with two-way LRU I/D
+  caches, WB-WA and WT policies, dirty-line bursts, maintenance, and ordered
+  coherence.
+- M3E-3 adds full AXI4 INCR masters with one-bit IDs, precise MemManage
+  delivery, DWT/FPB/trace and vector catch, and physical SWD/JTAG through
+  CoreDebug, DWT/FPB, and SCS.
 - Phase 5 remains intentionally deferred.
 
 Use `make test` for the complete regression and `make lint` for warning-enabled
 elaboration. Full supported/deferred details are maintained in
-`docs/COMPATIBILITY.md`.
-
-The exact implemented/deferred boundary is maintained in
 `docs/COMPATIBILITY.md`.
 

@@ -20,6 +20,7 @@ module m3_fetch_unit (
     input  wire [31:0] redirect_addr,
     input  wire        instruction_accept,
 
+    output wire        request_first,
     output reg         instruction_valid,
     output reg  [31:0] instruction_pc,
     output reg  [15:0] instruction_hw1,
@@ -46,6 +47,7 @@ module m3_fetch_unit (
 
     assign instr_req = request_is_first || request_is_second;
     assign instr_addr = request_pc_q;
+    assign request_first = request_is_first;
 
     function is_thumb32_prefix;
         input [15:0] halfword;

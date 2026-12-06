@@ -130,10 +130,24 @@ module tb_m3_mpu;
             failures = failures + 1;
         end
 
-        // MPU disabled: all accesses pass.
+        // MPU disabled uses the ARMv7-M default memory map.
         instruction_access = 1'b1;
-        instruction_address = 32'hFFFF_FFFF;
-        #1 check_bit(1'b0, instruction_fault, "disabled instruction fault");
+        instruction_address = 32'h0000_0100;
+        #1;
+        check_bit(1'b0, instruction_fault, "default Code execution");
+        check_bit(1'b1, instruction_cacheable, "default Code cacheable");
+        instruction_address = 32'hE010_0000;
+        #1 check_bit(1'b1, instruction_fault,
+                     "default System-region XN fault");
+        instruction_address = 32'h0000_0100;
+
+        data_access = 1'b1;
+        data_address = 32'h4000_0000;
+        #1 check_bit(1'b0, data_cacheable, "default Device noncacheable");
+        data_address = 32'h2000_0000;
+        #1;
+        check_bit(1'b1, data_cacheable, "default SRAM cacheable");
+        check_bit(1'b1, data_bufferable, "default SRAM bufferable");
 
         mpu_write(6'h04, 32'h0000_0001, 4'hF);
         configure_region(3'd0, 32'h0000_0000, 32'h0302_0017);

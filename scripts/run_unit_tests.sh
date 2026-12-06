@@ -23,7 +23,7 @@ run_test() {
     local output="$out_dir/$top.vvp"
 
     echo "== $top =="
-    iverilog -g2005 -Wall -I rtl -s "$top" -o "$output" "$@"
+    iverilog -g2005 -Wall -I rtl -I sim/debug -s "$top" -o "$output" "$@"
     if ! vvp "$output" | tee "$out_dir/$top.log"; then
         echo "FAIL: $top simulator exited unsuccessfully" >&2
         exit 1
@@ -78,6 +78,25 @@ run_test tb_m3_axi4lite_master \
     sim/bus/tb_m3_axi4lite_master.v rtl/bus/m3_axi4lite_master.v
 run_test tb_m3_apb_bridge \
     sim/bus/tb_m3_apb_bridge.v rtl/bus/m3_apb_bridge.v
+run_test tb_m3_apb_burst_adapter \
+    sim/bus/tb_m3_apb_burst_adapter.v rtl/bus/m3_apb_burst_adapter.v \
+    rtl/bus/m3_apb_bridge.v sim/m3_apb_test_reg.v
+run_test tb_m3_axi4_burst_master \
+    sim/bus/tb_m3_axi4_burst_master.v \
+    sim/m3_axi4_burst_memory_model.v \
+    rtl/bus/m3_axi4_burst_master.v
+run_test tb_m3_fpb \
+    sim/debug/tb_m3_fpb.v rtl/debug/m3_fpb.v
+run_test tb_m3_dwt \
+    sim/debug/tb_m3_dwt.v rtl/debug/m3_dwt.v
+run_test tb_m3_trace_unit \
+    sim/debug/tb_m3_trace_unit.v rtl/debug/m3_trace_unit.v
+run_test tb_m3_system_debug \
+    sim/debug/tb_m3_system_debug.v \
+    rtl/debug/m3_system_debug.v rtl/debug/m3_dwt.v rtl/debug/m3_fpb.v
+run_test tb_m3_swj_dp \
+    sim/debug/tb_m3_swj_dp.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
 
 echo
 echo "PASS: all available M3E unit tests"

@@ -25,14 +25,22 @@ module m3_scs (
     input  wire         hardfault_set,
     input  wire [31:0]  cfsr_set,
     input  wire [31:0]  hfsr_set,
+    input  wire         memfault_set,
+    input  wire [31:0]  mmfar_set_value,
+    input  wire         mmfar_set_valid,
+    input  wire         mmfar_valid_clear,
 
     output wire [31:0]  vtor,
     output wire [31:0]  shpr1,
     output wire [31:0]  shpr2,
     output wire [31:0]  shpr3,
+    output wire [31:0]  shcsr,
+    output wire [31:0]  cfsr,
     output wire [31:0]  ccr,
+    output wire [2:0]   priority_group,
     output wire         nmi_pending,
     output wire         hardfault_pending,
+    output wire         memfault_pending,
     output wire         svcall_pending,
     output wire         pendsv_pending,
     output wire         systick_pending,
@@ -78,9 +86,13 @@ module m3_scs (
     assign shpr1 = shpr1_q;
     assign shpr2 = shpr2_q;
     assign shpr3 = shpr3_q;
+    assign shcsr = shcsr_q;
+    assign cfsr = cfsr_q;
     assign ccr = ccr_q;
+    assign priority_group = aircr_q[10:8];
     assign nmi_pending = nmi_pending_q;
     assign hardfault_pending = hardfault_pending_q;
+    assign memfault_pending = shcsr_q[13];
     assign svcall_pending = svcall_pending_q;
     assign pendsv_pending = pendsv_pending_q;
     assign sysresetreq = aircr_q[2];
@@ -89,8 +101,9 @@ module m3_scs (
 
     // VECTPENDING is informational; exception selection is performed in the
     // core using the complete pending and priority state.
-    assign vect_pending = ({23'b0, svcall_pending_q} != 32'b0)
-                        ? 32'd11
+    assign vect_pending = hardfault_pending_q ? 32'd3
+                        : shcsr_q[13]          ? 32'd4
+                        : svcall_pending_q     ? 32'd11
                         : pendsv_pending_q ? 32'd14
                         : systick_pending ? 32'd15
                         : 32'd0;
@@ -197,17 +210,29 @@ module m3_scs (
             svcall_pending_q   <= 1'b0;
             pendsv_pending_q   <= 1'b0;
         end else begin
-            cfsr_q <= cfsr_q | cfsr_set;
+            cfsr_q[7:0] <= (cfsr_set[7:0] |
+                            (mmfar_set_valid ? 8'h80 : 8'h00)) |
+                           (cfsr_q[7:0] &
+                            ~{7'b0, mmfar_valid_clear});
+            cfsr_q[31:8] <= cfsr_q[31:8] | cfsr_set[31:8];
             hfsr_q <= hfsr_q | hfsr_set;
 
             if (svcall_set)
                 svcall_pending_q <= 1'b1;
             if (hardfault_set)
                 hardfault_pending_q <= 1'b1;
+            if (memfault_set)
+                shcsr_q[13] <= 1'b1;
+            if (mmfar_set_valid)
+                mmfar_q <= mmfar_set_value;
 
             if (exception_enter_enable) begin
                 if (exception_enter_number == 9'd2)
                     nmi_pending_q <= 1'b0;
+                if (exception_enter_number == 9'd4) begin
+                    shcsr_q[13] <= 1'b0;
+                    shcsr_q[0]  <= 1'b1;
+                end
                 if (exception_enter_number == 9'd11)
                     svcall_pending_q <= 1'b0;
                 if (exception_enter_number == 9'd14)
@@ -215,6 +240,9 @@ module m3_scs (
                 if (exception_enter_number == 9'd3)
                     hardfault_pending_q <= 1'b0;
             end
+            if (exception_exit_enable &&
+                (exception_exit_number == 9'd4))
+                shcsr_q[0] <= 1'b0;
 
             if (write_enable && !nvic_write && !systick_write) begin
                 case (register_offset)
@@ -245,34 +273,70 @@ module m3_scs (
                     end
                     12'hD10: scb_write_scr(write_data, write_strobes);
                     12'hD14: scb_write_ccr(write_data, write_strobes);
-                    12'hD18: scb_write_word(shpr1_q, write_data, write_strobes);
-                    12'hD1C: scb_write_word(shpr2_q, write_data, write_strobes);
-                    12'hD20: scb_write_word(shpr3_q, write_data, write_strobes);
-                    12'hD24: scb_write_word(shcsr_q, write_data, write_strobes);
-                    12'hD28: cfsr_q <= cfsr_q & ~write_data; // write one to clear
-                    12'hD2C: hfsr_q <= hfsr_q & ~write_data;
-                    12'hD34: scb_write_word(mmfar_q, write_data, write_strobes);
-                    12'hD38: scb_write_word(bfar_q, write_data, write_strobes);
-                    12'hD3C: scb_write_word(afsr_q, write_data, write_strobes);
+                    12'hD18: begin
+                        if (write_strobes[0]) shpr1_q[7:0]   <= write_data[7:0];
+                        if (write_strobes[1]) shpr1_q[15:8]  <= write_data[15:8];
+                        if (write_strobes[2]) shpr1_q[23:16] <= write_data[23:16];
+                        if (write_strobes[3]) shpr1_q[31:24] <= write_data[31:24];
+                    end
+                    12'hD1C: begin
+                        if (write_strobes[0]) shpr2_q[7:0]   <= write_data[7:0];
+                        if (write_strobes[1]) shpr2_q[15:8]  <= write_data[15:8];
+                        if (write_strobes[2]) shpr2_q[23:16] <= write_data[23:16];
+                        if (write_strobes[3]) shpr2_q[31:24] <= write_data[31:24];
+                    end
+                    12'hD20: begin
+                        if (write_strobes[0]) shpr3_q[7:0]   <= write_data[7:0];
+                        if (write_strobes[1]) shpr3_q[15:8]  <= write_data[15:8];
+                        if (write_strobes[2]) shpr3_q[23:16] <= write_data[23:16];
+                        if (write_strobes[3]) shpr3_q[31:24] <= write_data[31:24];
+                    end
+                    12'hD24: begin
+                        if (write_strobes[0])
+                            shcsr_q[0] <= write_data[0];
+                        if (write_strobes[1]) begin
+                            shcsr_q[13] <= write_data[13];
+                            shcsr_q[16:14] <= write_data[16:14];
+                        end
+                        if (write_strobes[2])
+                            shcsr_q[18:17] <= write_data[18:17];
+                    end
+                    12'hD28: begin
+                        // Fault events remain additive while W1C clears bits.
+                        cfsr_q[7:0] <=
+                            ((cfsr_q[7:0] & ~write_data[7:0]) |
+                             (cfsr_set[7:0] |
+                              (mmfar_set_valid ? 8'h80 : 8'h00))) &
+                            ~{7'b0, mmfar_valid_clear};
+                        cfsr_q[31:8] <=
+                            (cfsr_q[31:8] & ~write_data[31:8]) |
+                            cfsr_set[31:8];
+                    end
+                    12'hD2C: hfsr_q <=
+                        (hfsr_q & ~write_data) | hfsr_set;
+                    12'hD34: begin
+                        if (write_strobes[0]) mmfar_q[7:0]   <= write_data[7:0];
+                        if (write_strobes[1]) mmfar_q[15:8]  <= write_data[15:8];
+                        if (write_strobes[2]) mmfar_q[23:16] <= write_data[23:16];
+                        if (write_strobes[3]) mmfar_q[31:24] <= write_data[31:24];
+                    end
+                    12'hD38: begin
+                        if (write_strobes[0]) bfar_q[7:0]   <= write_data[7:0];
+                        if (write_strobes[1]) bfar_q[15:8]  <= write_data[15:8];
+                        if (write_strobes[2]) bfar_q[23:16] <= write_data[23:16];
+                        if (write_strobes[3]) bfar_q[31:24] <= write_data[31:24];
+                    end
+                    12'hD3C: begin
+                        if (write_strobes[0]) afsr_q[7:0]   <= write_data[7:0];
+                        if (write_strobes[1]) afsr_q[15:8]  <= write_data[15:8];
+                        if (write_strobes[2]) afsr_q[23:16] <= write_data[23:16];
+                        if (write_strobes[3]) afsr_q[31:24] <= write_data[31:24];
+                    end
                     default: begin end
                 endcase
             end
         end
     end
-
-    // Helper tasks keep byte-strobe handling consistent for the writable SCB
-    // words. Tasks are synthesizable Verilog-2005 procedural code.
-    task scb_write_word;
-        inout reg [31:0] register_value;
-        input [31:0] value;
-        input [3:0] strobes;
-        begin
-            if (strobes[0]) register_value[7:0]   <= value[7:0];
-            if (strobes[1]) register_value[15:8]  <= value[15:8];
-            if (strobes[2]) register_value[23:16] <= value[23:16];
-            if (strobes[3]) register_value[31:24] <= value[31:24];
-        end
-    endtask
 
     task scb_write_scr;
         input [31:0] value;

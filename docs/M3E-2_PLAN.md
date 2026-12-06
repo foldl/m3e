@@ -1,5 +1,10 @@
 # M3E-2 Plan: Cache, MPU, Debug, AXI/APB
 
+> Historical record. This page describes the M3E-2 baseline. Items that were
+> deferred here and delivered by M3E-3 are marked below; use
+> [M3E-3_PLAN.md](M3E-3_PLAN.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for
+> the current implementation boundary.
+
 ## Objective
 
 The implemented M3E-2 extension adds four subsystems to the integrated M3E-1
@@ -19,7 +24,7 @@ device, vendor primitive, or board timing constraint is selected in this phase.
   APB modules, with directed unit tests.
 - Phase 2 is implemented for MPU pre-transaction checks, CFSR/HFSR HardFault
   escalation, and halt/step/register-transfer debug hooks. Full MemManage
-  exception delivery remains deferred.
+  exception delivery was deferred in M3E-2 and is delivered in M3E-3.
 - Phase 3 is implemented in `cortex_m3_soc`: caches, attributes, dual AXI4-Lite
   masters, external APB routing, CoreDebug APB, and data-write instruction-line
   invalidation.
@@ -31,7 +36,7 @@ The current regression includes shared-memory cache coherence, instruction-side
 MPU faults, and SoC MPU rejection with no AXI/APB transaction. `make test` is
 the authoritative full-suite command.
 
-## Architecture Decisions
+## Historical Architecture Decisions
 
 - The existing `cortex_m3_core` ready/error ports remain the CPU-side contract.
 - Caches are transparent optional layers between the core and AXI4-Lite masters.
@@ -46,9 +51,9 @@ the authoritative full-suite command.
   priority. Alias registers at `0xE000EDA4`-`0xE000EDB8` are supported.
 - Execute Never and access permissions are checked before a request reaches a
   cache or bus.
-- MPU violations are reported to the core fault path. The current
-  implementation sets the CFSR instruction/data violation bit and HFSR
-  `FORCED`, then enters HardFault; MemManage exception delivery is deferred.
+- MPU violations are reported to the core fault path. The M3E-2 baseline set
+  the CFSR instruction/data violation bit and HFSR `FORCED`, then entered
+  HardFault. M3E-3 adds precise vector-4 MemManage delivery and escalation.
 - Debug is halting debug, not full ETM/ITM/DWT trace. It provides CoreDebug
   control, halt/resume/step, and core-register access.
 - The SoC exposes separate instruction and data AXI4-Lite masters, matching the
@@ -122,8 +127,8 @@ Acceptance:
 
 ### Phase 2: Core fault and debug hooks
 
-Status: implemented for MPU HardFault escalation and halting debug;
-MemManage delivery is deferred.
+Status: the M3E-2 subset implemented MPU HardFault escalation and halting
+debug; M3E-3 subsequently delivered MemManage vector 4.
 
 - add MPU request checks to instruction and data paths;
 - add MemManage fault status/selection and HardFault escalation;
@@ -172,14 +177,17 @@ Acceptance:
 - no unresolved warning-enabled elaboration diagnostics;
 - remaining limitations are explicit.
 
-## Deferred
+## M3E-2 Deferred Items and Current Status
 
-- Associative/replacement-policy caches and write-back dirty-line eviction.
-- Speculative cache fills and branch prediction.
-- ETM, ITM, DWT, FPB, watchpoints, and trace-port output.
-- Full DebugMonitor exception semantics.
-- AXI bursts, IDs beyond one outstanding transaction, and cache maintenance
-  broadcasts across multiple masters.
-- AHB-Lite compatibility shims and FPGA-specific timing closure.
-- MemManage exception delivery and complete fault-address/status precision.
+| M3E-2 deferred item | M3E-3 status |
+|---|---|
+| Associative caches and write-back dirty-line eviction | Delivered: two-way LRU, WB-WA/WT, dirty burst eviction |
+| MemManage vector 4 and fault-address/status precision | Delivered for MPU faults, including MMFAR and escalation |
+| DWT, FPB, watchpoints, and trace output | Delivered as the documented educational subset |
+| AXI bursts | Delivered as one- to four-beat AXI4 INCR traffic |
+| Full DebugMonitor exception semantics | Still not implemented |
+| More than one AXI ID/outstanding transaction and write interleaving | Still not implemented |
+| Multi-master cache-maintenance broadcast | Still not implemented |
+| Speculative cache fills and branch prediction | Still not implemented |
+| AHB-Lite compatibility shims, FPGA timing, and board integration | Still outside this stage |
 

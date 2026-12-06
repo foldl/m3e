@@ -34,6 +34,13 @@ tests=(
     tb_m3_mpu
     tb_m3_axi4lite_master
     tb_m3_apb_bridge
+    tb_m3_axi4_burst_master
+    tb_m3_apb_burst_adapter
+    tb_m3_fpb
+    tb_m3_dwt
+    tb_m3_trace_unit
+    tb_m3_system_debug
+    tb_m3_swj_dp
     tb_root_basic
     tb_root_exception
     tb_root_irq
@@ -47,10 +54,13 @@ tests=(
     tb_root_systick
     tb_root_exception_ldr
     tb_root_debug
+    tb_m3_core_debug
     tb_root_mpu
+    tb_root_memmanage
     tb_root_mpu_precision
     tb_root_mpu_instr
     tb_m3_soc
+    tb_m3_soc_wb_sram
     tb_m3_soc_mpu_fault
     tb_m3_soc_coherence
     tb_m3_irq
@@ -81,10 +91,11 @@ for top in "${tests[@]}"; do
 
     echo "RUN: $top"
     compile_log="$output_dir/${top}.compile.log"
-    if ! iverilog -g2005 -Wall -I rtl -I sim -s "$top" \
+    if ! iverilog -g2005 -Wall -I rtl -I sim -I sim/debug -s "$top" \
         -o "$output_dir/${top}.vvp" \
         "${rtl_sources[@]}" sim/m3_memory_model.v \
         sim/m3_axi_memory_model.v sim/m3_axi_shared_memory_model.v \
+        sim/m3_axi4_burst_memory_model.v sim/debug/m3_dap_apb_memory.v \
         sim/m3_apb_test_reg.v "$test_file" \
         2>"$compile_log"; then
         echo "FAIL: $top compile"

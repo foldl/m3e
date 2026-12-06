@@ -2,30 +2,47 @@
 
 A readable Verilog implementation of an ARMv7-M Cortex-M3-compatible integer
 core and an integrated simulation SoC. The project targets architectural
-behavior, not exact Cortex-M3 pipeline timing.
+behavior and explicit interfaces, not exact commercial Cortex-M3 pipeline
+timing.
 
-The current M3E-2 implementation includes:
+The current M3E-3 implementation includes:
 
 - Thumb and Thumb-2 instruction decode, scalar ALU, shifts, multiply, and
   iterative divide
-- register file, banked stack pointers, APSR/xPSR, and IT state
-- reset-vector boot through a halfword-accurate instruction fetch unit
+- register file, banked stack pointers, APSR/xPSR, IT state, and reset-vector
+  boot through a halfword-accurate fetch unit
 - byte, halfword, word, exclusive, and multiple-register memory paths
-- SVC, external IRQ, HardFault, stacking, and EXC_RETURN
+- precise MemManage vector-4 delivery for MPU violations, with `CFSR`
+  instruction/data violation status, `MMFAR` for rejected data beats,
+  `SHCSR.MEMFAULTPENDED/MEMFAULTACT`, and HardFault escalation when vector 4
+  is disabled or priority-blocked
 - NVIC, SysTick, SCB, and PPB system-control paths
-- 256-byte direct-mapped instruction and data caches, enabled through
-  `CCR.IC`/`CCR.DC`
-- an eight-region PMSAv7 MPU subset with permission, execute-never, overlap,
-  alias-register, and memory-attribute checking
-- halting debug with CoreDebug control and architectural register access over a
-  debug APB port
-- `cortex_m3_soc`, with independent instruction/data AXI4-Lite masters, an
-  external APB master, and a separate debug APB slave
+- two-way set-associative instruction and data caches: 16 sets, 16-byte lines,
+  true LRU, read-only I-cache, and WB write-allocate plus WT D-cache paths
+- clean, invalidate, and clean-invalidate maintenance, dirty-line burst
+  writeback, and ordered single-core self-modifying-code coherence
+- an eight-region PMSAv7 MPU subset with enforced default-map XN/cache
+  attributes, permission, execute-never, overlap, and alias-register behavior
+- full AXI4 INCR burst instruction and data masters with one-bit IDs, 1-4
+  32-bit beats, byte strobes, `WLAST`/`RLAST`, and burst error handling
+- CoreDebug halting debug, DWT watchpoints/cycle counter, FPB
+  breakpoint/remap, DEMCR vector catch, and a compact core trace port
+- physical SWD/JTAG SWJ-DP and one word-only MEM-AP, routed through the SoC
+  debug APB to CoreDebug, DWT/FPB, and SCS
+- `cortex_m3_soc`, with independent instruction/data AXI4 burst masters, an
+  external APB master, a shared legacy/external debug APB router, and physical
+  SWD/JTAG pins
+
+The default memory map is part of the MPU contract even while the MPU is
+disabled: Code (`0x00000000-0x1FFFFFFF`) and `0x80000000-0x9FFFFFFF` are Normal
+WT cacheable; SRAM (`0x20000000-0x3FFFFFFF`) and
+`0x60000000-0x7FFFFFFF` are Normal WB cacheable+bufferable; peripheral, device,
+and system regions are non-cacheable and instruction-XN.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the core and SoC
 interfaces, [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for the exact
-supported/deferred boundary, and [docs/M3E-2_PLAN.md](docs/M3E-2_PLAN.md) for
-the M3E-2 delivery record.
+supported/limited boundary, and [docs/M3E-3_PLAN.md](docs/M3E-3_PLAN.md) for
+the M3E-3 delivery record.
 
 ## Requirements
 
@@ -39,8 +56,8 @@ sudo apt-get update
 sudo apt-get install iverilog
 ```
 
-The local `runtime/` directory is kept on disk for future development but is
-intentionally ignored by Git.
+The local `runtime/` directory is intentionally ignored by Git and is not part
+of the build or test contract.
 
 ## Run Tests
 
@@ -49,49 +66,56 @@ From a Bash or WSL shell at the repository root:
 ```bash
 make test-unit
 make test-smoke
-```
-
-Or run the full unit, smoke, and program regression:
-
-```bash
+make test-regression
 make test
-```
-
-Run warning-enabled Icarus syntax and integration-top elaboration checks with:
-
-```bash
 make lint
 ```
+
+`make test-unit` runs directed leaf and subsystem tests. `make test-smoke`
+runs the bounded core smoke simulation. `make test-regression` runs the full
+directed integration list, including cache, burst-AXI, MemManage, DWT/FPB/trace,
+SWJ-DP/MEM-AP, cached SoC, write-back, and coherence benches. `make test` runs
+all three groups. `make lint` performs warning-enabled Icarus elaboration and
+explicitly elaborates both `cortex_m3_core` and `cortex_m3_soc`.
 
 On Windows without native Icarus, `.\scripts\run_tests.ps1` delegates to
 `make test` in Ubuntu WSL. If native `iverilog` and `vvp` are available, that
 PowerShell helper runs only the smoke simulation.
 
 The scripts print a clear PASS/FAIL result and return a non-zero status on
-failure.
+failure. Direct commands for focused benches are listed in
+[docs/TESTING.md](docs/TESTING.md).
 
 ## Source Layout
 
 | Path | Purpose |
 |---|---|
-| `docs/` | specifications, plan, architecture, coverage, and test docs |
-| `rtl/cortex_m3_core.v` | reusable processor core with ready/error memory ports |
-| `rtl/cortex_m3_soc.v` | M3E-2 SoC wrapper with caches, MPU, debug, AXI4-Lite, and APB |
+| `docs/` | architecture, compatibility, subsystem contracts, plan, and test notes |
+| `rtl/cortex_m3_core.v` | reusable processor core with ready/error memory and debug/trace ports |
+| `rtl/cortex_m3_soc.v` | M3E-3 SoC wrapper with caches, MPU, debug, burst AXI, APB, and SWJ-DP |
 | `rtl/core/` | fetch, decode, datapath, register, and bus modules |
 | `rtl/subsystem/` | NVIC, SysTick, SCB, and exception support |
-| `rtl/cache/` | instruction and data caches |
-| `rtl/memory/` | PMSAv7 MPU |
-| `rtl/debug/` | CoreDebug APB unit and core-debug control |
-| `rtl/bus/` | AXI4-Lite and APB adapters |
-| `sim/` | unit and program-level testbenches |
-| `scripts/` | simulation runners and test images |
+| `rtl/cache/` | associative instruction and data caches |
+| `rtl/memory/` | PMSAv7 MPU and default memory attributes |
+| `rtl/debug/` | CoreDebug, DWT, FPB, trace, SWJ-DP, and MEM-AP |
+| `rtl/bus/` | full AXI4 burst, AXI4-Lite, and APB adapters |
+| `sim/` | unit, protocol, and program-level testbenches |
+| `scripts/` | simulation runners and regression lists |
 
 ## Design Policy
 
 The RTL favors clear architectural behavior over reproducing the commercial
-Cortex-M3's exact pipeline timing. Memory is variable latency, every request
-holds its attributes stable until completion, and instructions are committed at
-architectural boundaries. FPGA synthesis, timing closure, trace/debug-access-port
-transport, breakpoints/watchpoints, and fuller cache/MPU/debug features remain
-outside the current implementation.
+Cortex-M3 r2p0 pipeline. Memory is variable latency, every request holds its
+attributes stable until completion, and instructions are committed at
+architectural boundaries. The AXI masters use one outstanding transaction per
+master and fixed ID zero. The educational caches and SoC provide single-core
+maintenance-based coherence, not a multi-master protocol.
 
+True remaining limits include DebugMonitor exception delivery, commercial
+ETM/ITM/TPIU packet protocols, multi-ID/multi-outstanding AXI/interleaving,
+full AP bank/CSW behavior, and integrated reset-catch retention. FPGA
+synthesis, timing closure, and board pin constraints remain outside this
+stage. The detailed boundaries are in
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
+[docs/DAP_NOTES.md](docs/DAP_NOTES.md), and
+[docs/DEBUG_NOTES.md](docs/DEBUG_NOTES.md).
