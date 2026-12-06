@@ -201,6 +201,8 @@ module tb_m3_soc;
         .m_apb_pready(apb_pready),
         .m_apb_prdata(apb_prdata),
         .m_apb_pslverr(apb_pslverr),
+        .uart_rxd(1'b1),
+        .qspi_io_in(4'b0000),
         .dbg_psel(dbg_psel),
         .dbg_penable(dbg_penable),
         .dbg_pwrite(dbg_pwrite),

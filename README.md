@@ -5,7 +5,7 @@ core and an integrated simulation SoC. The project targets architectural
 behavior and explicit interfaces, not exact commercial Cortex-M3 pipeline
 timing.
 
-The current M3E-3 implementation includes:
+The current M3E-4 implementation includes:
 
 - Thumb and Thumb-2 instruction decode, scalar ALU, shifts, multiply, and
   iterative divide
@@ -29,9 +29,16 @@ The current M3E-3 implementation includes:
   breakpoint/remap, DEMCR vector catch, and a compact core trace port
 - physical SWD/JTAG SWJ-DP and one word-only MEM-AP, routed through the SoC
   debug APB to CoreDebug, DWT/FPB, and SCS
-- `cortex_m3_soc`, with independent instruction/data AXI4 burst masters, an
-  external APB master, a shared legacy/external debug APB router, and physical
-  SWD/JTAG pins
+- an APB UART with independent 16-byte TX/RX FIFOs, programmable baud divisor,
+  framing/overrun status, serial pins, and an interrupt output
+- an AXI QSPI controller with mode 0-3, programmable clocking, single/dual/quad
+  lanes, command/address/dummy/data sequencing, and FIFO-backed indirect
+  transfers
+- an AXI 32-pad GPIO controller with direction/output/input registers and
+  atomic set, clear, toggle, and interrupt controls
+- `cortex_m3_soc`, with independent instruction/data AXI4 burst masters,
+  internal QSPI/GPIO/UART decode, external AXI/APB fallback apertures, a shared
+  legacy/external debug APB router, and physical SWD/JTAG pins
 
 The default memory map is part of the MPU contract even while the MPU is
 disabled: Code (`0x00000000-0x1FFFFFFF`) and `0x80000000-0x9FFFFFFF` are Normal
@@ -41,8 +48,8 @@ and system regions are non-cacheable and instruction-XN.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the core and SoC
 interfaces, [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for the exact
-supported/limited boundary, and [docs/M3E-3_PLAN.md](docs/M3E-3_PLAN.md) for
-the M3E-3 delivery record.
+supported/limited boundary, and [docs/M3E-4_PLAN.md](docs/M3E-4_PLAN.md) for
+the current delivery record.
 
 ## Requirements
 
@@ -92,13 +99,14 @@ failure. Direct commands for focused benches are listed in
 |---|---|
 | `docs/` | architecture, compatibility, subsystem contracts, plan, and test notes |
 | `rtl/cortex_m3_core.v` | reusable processor core with ready/error memory and debug/trace ports |
-| `rtl/cortex_m3_soc.v` | M3E-3 SoC wrapper with caches, MPU, debug, burst AXI, APB, and SWJ-DP |
+| `rtl/cortex_m3_soc.v` | M3E-4 SoC wrapper with caches, MPU, debug, AXI/APB, peripherals, and SWJ-DP |
 | `rtl/core/` | fetch, decode, datapath, register, and bus modules |
 | `rtl/subsystem/` | NVIC, SysTick, SCB, and exception support |
 | `rtl/cache/` | associative instruction and data caches |
 | `rtl/memory/` | PMSAv7 MPU and default memory attributes |
 | `rtl/debug/` | CoreDebug, DWT, FPB, trace, SWJ-DP, and MEM-AP |
 | `rtl/bus/` | full AXI4 burst, AXI4-Lite, and APB adapters |
+| `rtl/peripherals/` | FIFO UART, QSPI controller, and 32-pad GPIO |
 | `sim/` | unit, protocol, and program-level testbenches |
 | `scripts/` | simulation runners and regression lists |
 

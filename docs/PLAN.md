@@ -204,7 +204,7 @@ M3E-1 is complete when:
 
 ## Current Status
 
-The M3E-3 baseline is integrated:
+The M3E-4 baseline is integrated:
 
 - Phase 0 is complete.
 - Phase 1 is complete for the documented base decoder and scalar datapath.
@@ -224,6 +224,8 @@ The M3E-3 baseline is integrated:
 - M3E-3 adds full AXI4 INCR masters with one-bit IDs, precise MemManage
   delivery, DWT/FPB/trace and vector catch, and physical SWD/JTAG through
   CoreDebug, DWT/FPB, and SCS.
+- M3E-4 adds an APB FIFO UART, an AXI single/dual/quad SPI controller, and a
+  32-pad AXI GPIO with CPU-level routing and cache-bypass verification.
 - Phase 5 remains intentionally deferred.
 
 Use `make test` for the complete regression and `make lint` for warning-enabled

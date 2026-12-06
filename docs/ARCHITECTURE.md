@@ -1,8 +1,10 @@
-# M3E-3 Architecture
+# M3E-4 Architecture
 
 ## Scope
 
-M3E-3 extends the readable M3E-2 integer core with precise MemManage delivery,
+M3E-4 extends the readable M3E-3 core with three integrated peripherals: an
+APB FIFO UART, an AXI QSPI controller, and an AXI 32-pad GPIO controller.
+M3E-3 added precise MemManage delivery,
 associative write-back/write-through caches, full AXI4 INCR cache traffic,
 core-level DWT/FPB/trace integration, DEMCR vector catch, and a physical
 SWD/JTAG Debug Access Port. The core retains its request/completion memory
@@ -14,8 +16,9 @@ There are two integration levels:
 - `rtl/cortex_m3_core.v` contains the processor, internal SCS/PPB, MPU
   checking, exception logic, DWT/FPB/trace, and debug hooks.
 - `rtl/cortex_m3_soc.v` instantiates the core with associative caches, two
-  AXI4 INCR masters, an external APB burst adapter, CoreDebug plus a legacy
-  debug APB slave, and the physical SWJ-DP/MEM-AP.
+  AXI4 INCR masters, external AXI/APB fallback ports, internal UART/QSPI/GPIO
+  peripherals, CoreDebug plus a legacy debug APB slave, and the physical
+  SWJ-DP/MEM-AP.
 
 Exact cycle timing, branch prediction, commercial ETM/ITM/TPIU packet
 encoding, floating point, and the full ARMv7-M debug architecture are not
@@ -156,6 +159,9 @@ instruction XN from the default map is still enforced.
 | Instruction AXI4 master | `m_axi_i_*` | Read-only full AXI4 INCR master for I-cache line fills and bypasses |
 | Data AXI4 master | `m_axi_d_*` | Read/write full AXI4 INCR master for D-cache fills, dirty writebacks, WT writes, and bypasses |
 | External APB master | `m_apb_*` | One-beat APB access at the peripheral aperture, with `PREADY`/`PSLVERR` |
+| UART | `uart_txd`, `uart_rxd`, `uart_irq` | Internal APB UART with 16-byte TX/RX FIFOs and 8N1 serial framing |
+| QSPI | `qspi_sclk`, `qspi_cs_n`, `qspi_io_out/oe/in`, `qspi_irq` | Internal data-AXI QSPI controller with single/dual/quad lanes |
+| GPIO | `gpio_pad[31:0]`, `gpio_irq` | Internal data-AXI 32-pad bidirectional GPIO |
 | Legacy debug APB input | `dbg_*` | Alternate debug-router source for CoreDebug, DWT/FPB, and SCS/MPU |
 | Physical debug pins | `swclk`, `swdio`, `tck`, `tms`, `tdi`, `tdo`, `dap_ap_busy` | SWD/JTAG SWJ-DP and MEM-AP APB master signals |
 | Compact trace | `trace_*` | Retire, exception, watchpoint, FPB, and DWT events |
@@ -167,7 +173,16 @@ Each AXI4 master has one 1-bit ID input/output and one outstanding command.
 four beats, and IDs are fixed to zero. A write completes on B; a read consumes
 all requested R beats and requires `RLAST` on the final beat.
 
-The external APB aperture is `0xE0040000-0xE00FFFFF`. Internal SCS/MPU
+Internal peripheral windows are:
+
+| Address range | Destination |
+|---|---|
+| `0x40000000-0x40000FFF` | QSPI controller on the data AXI bus |
+| `0x40001000-0x40001FFF` | GPIO controller on the data AXI bus |
+| `0xE0041000-0xE0041FFF` | UART on the APB peripheral bus |
+
+Other addresses in the external APB aperture
+`0xE0040000-0xE00FFFFF` continue to the external APB master. Internal SCS/MPU
 registers remain at `0xE000E000-0xE000EFFF`; DWT and FPB are internal at
 `0xE0001000-0xE0002FFF`.
 
@@ -233,8 +248,9 @@ policy is WB, and then invalidates the corresponding instruction-cache line.
 The freeze prevents a stale instruction fetch between the data update and
 I-cache invalidation.
 
-APB writes are excluded from this sequence. There is no external multi-master
-coherence protocol, snoop port, or cache-maintenance broadcast.
+APB writes and accesses to the internal QSPI, GPIO, and UART windows are
+excluded from this sequence. There is no external multi-master coherence
+protocol, snoop port, or cache-maintenance broadcast.
 
 ## MPU and MemManage
 
@@ -332,5 +348,7 @@ duplicate side effects, and use only synthesizable Verilog-2001/2005. Tests use
 variable-latency memory, AXI/APB wait states, burst errors, associative/LRU
 conflicts, dirty writebacks, maintenance, MPU/default-map faults, halting
 debug, FPB remap, DWT watches, vector catch, compact trace, and physical
-SWD/JTAG scans. `make lint` elaborates both integration roots explicitly.
+SWD/JTAG scans, UART serial framing/FIFO boundaries, QSPI lane and clock
+modes, and GPIO atomic-register behavior. `make lint` elaborates both
+integration roots explicitly.
 The test entry points and coverage are documented in [TESTING.md](TESTING.md).

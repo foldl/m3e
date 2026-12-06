@@ -1,4 +1,4 @@
-# M3E-3 Simulation Guide
+# M3E-4 Simulation Guide
 
 ## Toolchain
 
@@ -35,9 +35,10 @@ The Make targets map to:
 | `test` | all three target groups | Unit, smoke, and regression |
 | `lint` | `bash scripts/lint_rtl.sh` | Warning-enabled syntax/elaboration plus explicit core/SoC roots |
 
-The regression list includes M3E-1/M3E-2 programs and M3E-3 cache, burst-AXI,
-MemManage, DWT/FPB/trace, SWJ-DP/MEM-AP, write-back SRAM, cache coherence,
-cached AXI/APB SoC, and MPU-fault benches.
+The regression list includes M3E-1/M3E-2 programs and M3E-3/M3E-4 cache,
+burst-AXI, MemManage, DWT/FPB/trace, SWJ-DP/MEM-AP, write-back SRAM, cache
+coherence, cached AXI/APB SoC, MPU-fault, UART, QSPI, GPIO, shared AXI-register
+adapter, and peripheral-routing benches.
 
 On Windows without native Icarus, `.\scripts\run_tests.ps1` delegates to
 `make test` in Ubuntu WSL. With native `iverilog`/`vvp`, that helper currently
@@ -84,6 +85,26 @@ iverilog -g2005 -Wall -I rtl -I sim -I sim/debug -s tb_m3_swj_dp \
     sim/debug/tb_m3_swj_dp.v sim/debug/m3_dap_apb_memory.v \
     rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
 vvp /tmp/tb_m3_swj_dp.vvp
+
+# APB FIFO UART.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_m3_uart \
+    -o /tmp/tb_m3_uart.vvp \
+    sim/peripherals/tb_m3_uart.v rtl/peripherals/m3_uart.v
+vvp /tmp/tb_m3_uart.vvp
+
+# AXI QSPI single/dual/quad command and FIFO behavior.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_m3_qspi \
+    -o /tmp/tb_m3_qspi.vvp \
+    sim/peripherals/tb_m3_qspi.v rtl/peripherals/m3_qspi.v \
+    rtl/bus/m3_axi4_register_slave.v
+vvp /tmp/tb_m3_qspi.vvp
+
+# AXI GPIO pads, atomic aliases, and interrupts.
+iverilog -g2005 -Wall -I rtl -I sim -s tb_m3_gpio \
+    -o /tmp/tb_m3_gpio.vvp \
+    sim/peripherals/tb_m3_gpio.v rtl/peripherals/m3_gpio.v \
+    rtl/bus/m3_axi4_register_slave.v
+vvp /tmp/tb_m3_gpio.vvp
 
 # SoC cached AXI/APB, debug routing, and trace boundary.
 iverilog -g2005 -Wall -I rtl -I sim -I sim/debug -s tb_m3_soc \
@@ -135,6 +156,12 @@ The `make test-unit` flow covers:
 - PMSAv7 MPU register/alias behavior, default-map attributes, overlap
   priority, subregions, XN, permissions, background access, and attributes;
 - full AXI4 burst master and APB burst adapter behavior;
+- full AXI4 single-beat register-slave conversion, AW/W ordering, reads, and
+  protocol-error responses;
+- UART APB, FIFO, serial framing, loopback, error, and interrupt behavior;
+- QSPI clock modes, lane widths, command sequencing, FIFOs, and interrupts;
+- GPIO pad direction, atomic aliases, write strobes, edge status, and
+  interrupts;
 - DWT, FPB, trace queue, and system-debug register integration; and
 - SWD/JTAG SWJ-DP framing, DP/AP accesses, APB waits/errors, and sticky status.
 
@@ -156,7 +183,10 @@ The regression includes the M3E-1 instruction and exception programs plus:
 - shared-memory data write-through/write-back coherence in
   `tb_m3_soc_coherence`;
 - MPU rejection with no AXI or APB transaction in
-  `tb_m3_soc_mpu_fault`; and
+  `tb_m3_soc_mpu_fault`;
+- CPU-issued UART, QSPI, and GPIO accesses with the D-cache enabled, proving
+  device-region bypass, internal responses, and no external-bus escape in
+  `tb_m3_soc_cpu_peripherals`; and
 - existing reset, arithmetic, subword/Thumb-2 memory, LDRD/STRD, call-stack,
   IT, SVC, IRQ, SysTick, exclusive, HardFault, and EXC_RETURN tests.
 
@@ -174,9 +204,10 @@ vvp /tmp/m3_regression/tb_root_irq.vvp +TRACE
 ```
 
 CoreDebug accesses use the SoC debug APB port and the register offsets
-documented in [DEBUG_NOTES.md](DEBUG_NOTES.md). The SoC peripheral APB
-aperture used by integration tests is `0xE0040000-0xE00FFFFF`. Physical SWD
-and JTAG protocol details are in [DAP_NOTES.md](DAP_NOTES.md).
+documented in [DEBUG_NOTES.md](DEBUG_NOTES.md). The external SoC APB aperture
+used by integration tests is `0xE0040000-0xE00FFFFF`; the internal UART owns
+`0xE0041000-0xE0041FFF`. Physical SWD and JTAG protocol details are in
+[DAP_NOTES.md](DAP_NOTES.md).
 
 The smoke test accepts:
 

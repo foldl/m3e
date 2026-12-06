@@ -1,11 +1,12 @@
 `timescale 1ns/1ps
 
-// M3E-3 educational Cortex-M3 SoC integration.
+// M3E-4 educational Cortex-M3 SoC integration.
 //
 // The core retains its simple request/ready ports. This wrapper adds:
 // - independent full AXI4 burst masters for the instruction and data paths;
 // - associative write-back/write-through data caching with 16-byte lines;
-// - an APB burst adapter for the external peripheral aperture; and
+// - an APB burst adapter with an internal FIFO UART;
+// - internal AXI QSPI and GPIO peripherals; and
 // - ordered self-modifying-code maintenance and an APB debugger port.
 module cortex_m3_soc (
     input  wire        clk,
@@ -91,6 +92,23 @@ module cortex_m3_soc (
     input  wire [31:0] m_apb_prdata,
     input  wire        m_apb_pslverr,
 
+    // Integrated UART (APB).
+    output wire        uart_txd,
+    input  wire        uart_rxd,
+    output wire        uart_irq,
+
+    // Integrated QSPI controller (data AXI).
+    output wire        qspi_sclk,
+    output wire        qspi_cs_n,
+    output wire [3:0]  qspi_io_out,
+    output wire [3:0]  qspi_io_oe,
+    input  wire [3:0]  qspi_io_in,
+    output wire        qspi_irq,
+
+    // Integrated 32-bit GPIO (data AXI).
+    inout  wire [31:0] gpio_pad,
+    output wire        gpio_irq,
+
     // Debugger APB slave.
     input  wire        dbg_psel,
     input  wire        dbg_penable,
@@ -130,6 +148,10 @@ module cortex_m3_soc (
     output wire        data_shareable
 );
 `include "m3_cache_encoding.vh"
+
+    localparam [19:0] QSPI_ADDRESS_PAGE = 20'h40000;
+    localparam [19:0] GPIO_ADDRESS_PAGE = 20'h40001;
+    localparam [19:0] UART_ADDRESS_PAGE = 20'hE0041;
 
     wire        core_instr_req;
     wire [31:0] core_instr_addr;
@@ -274,12 +296,124 @@ module cortex_m3_soc (
     wire        data_burst_ready;
     wire        data_burst_error;
 
-    wire [127:0] data_axi_rdata;
-    wire        data_axi_ready;
-    wire        data_axi_error;
+    wire [127:0] data_master_rdata;
+    wire        data_master_ready;
+    wire        data_master_error;
     wire [127:0] data_apb_rdata;
     wire        data_apb_ready;
     wire        data_apb_error;
+
+    wire        peripheral_apb_psel;
+    wire        peripheral_apb_penable;
+    wire        peripheral_apb_pwrite;
+    wire [31:0] peripheral_apb_paddr;
+    wire [31:0] peripheral_apb_pwdata;
+    wire [3:0]  peripheral_apb_pstrb;
+    wire        peripheral_apb_pready;
+    wire [31:0] peripheral_apb_prdata;
+    wire        peripheral_apb_pslverr;
+
+    wire        uart_apb_pready;
+    wire [31:0] uart_apb_prdata;
+    wire        uart_apb_pslverr;
+    wire        uart_selected =
+        (peripheral_apb_paddr[31:12] == UART_ADDRESS_PAGE);
+
+    wire [0:0]  data_axi_awid;
+    wire [31:0] data_axi_awaddr;
+    wire [3:0]  data_axi_awlen;
+    wire [2:0]  data_axi_awsize;
+    wire [1:0]  data_axi_awburst;
+    wire [2:0]  data_axi_awprot;
+    wire        data_axi_awvalid;
+    wire        data_axi_awready;
+    wire [31:0] data_axi_wdata;
+    wire [3:0]  data_axi_wstrb;
+    wire        data_axi_wlast;
+    wire        data_axi_wvalid;
+    wire        data_axi_wready;
+    wire [0:0]  data_axi_bid;
+    wire [1:0]  data_axi_bresp;
+    wire        data_axi_bvalid;
+    wire        data_axi_bready;
+    wire [0:0]  data_axi_arid;
+    wire [31:0] data_axi_araddr;
+    wire [3:0]  data_axi_arlen;
+    wire [2:0]  data_axi_arsize;
+    wire [1:0]  data_axi_arburst;
+    wire [2:0]  data_axi_arprot;
+    wire        data_axi_arvalid;
+    wire        data_axi_arready;
+    wire [0:0]  data_axi_rid;
+    wire [31:0] data_axi_rdata;
+    wire [1:0]  data_axi_rresp;
+    wire        data_axi_rlast;
+    wire        data_axi_rvalid;
+    wire        data_axi_rready;
+
+    wire [0:0]  qspi_axi_awid;
+    wire [31:0] qspi_axi_awaddr;
+    wire [3:0]  qspi_axi_awlen;
+    wire [2:0]  qspi_axi_awsize;
+    wire [1:0]  qspi_axi_awburst;
+    wire [2:0]  qspi_axi_awprot;
+    wire        qspi_axi_awvalid;
+    wire        qspi_axi_awready;
+    wire [31:0] qspi_axi_wdata;
+    wire [3:0]  qspi_axi_wstrb;
+    wire        qspi_axi_wlast;
+    wire        qspi_axi_wvalid;
+    wire        qspi_axi_wready;
+    wire [0:0]  qspi_axi_bid;
+    wire [1:0]  qspi_axi_bresp;
+    wire        qspi_axi_bvalid;
+    wire        qspi_axi_bready;
+    wire [0:0]  qspi_axi_arid;
+    wire [31:0] qspi_axi_araddr;
+    wire [3:0]  qspi_axi_arlen;
+    wire [2:0]  qspi_axi_arsize;
+    wire [1:0]  qspi_axi_arburst;
+    wire [2:0]  qspi_axi_arprot;
+    wire        qspi_axi_arvalid;
+    wire        qspi_axi_arready;
+    wire [0:0]  qspi_axi_rid;
+    wire [31:0] qspi_axi_rdata;
+    wire [1:0]  qspi_axi_rresp;
+    wire        qspi_axi_rlast;
+    wire        qspi_axi_rvalid;
+    wire        qspi_axi_rready;
+
+    wire [0:0]  gpio_axi_awid;
+    wire [31:0] gpio_axi_awaddr;
+    wire [3:0]  gpio_axi_awlen;
+    wire [2:0]  gpio_axi_awsize;
+    wire [1:0]  gpio_axi_awburst;
+    wire [2:0]  gpio_axi_awprot;
+    wire        gpio_axi_awvalid;
+    wire        gpio_axi_awready;
+    wire [31:0] gpio_axi_wdata;
+    wire [3:0]  gpio_axi_wstrb;
+    wire        gpio_axi_wlast;
+    wire        gpio_axi_wvalid;
+    wire        gpio_axi_wready;
+    wire [0:0]  gpio_axi_bid;
+    wire [1:0]  gpio_axi_bresp;
+    wire        gpio_axi_bvalid;
+    wire        gpio_axi_bready;
+    wire [0:0]  gpio_axi_arid;
+    wire [31:0] gpio_axi_araddr;
+    wire [3:0]  gpio_axi_arlen;
+    wire [2:0]  gpio_axi_arsize;
+    wire [1:0]  gpio_axi_arburst;
+    wire [2:0]  gpio_axi_arprot;
+    wire        gpio_axi_arvalid;
+    wire        gpio_axi_arready;
+    wire [0:0]  gpio_axi_rid;
+    wire [31:0] gpio_axi_rdata;
+    wire [1:0]  gpio_axi_rresp;
+    wire        gpio_axi_rlast;
+    wire        gpio_axi_rvalid;
+    wire        gpio_axi_rready;
 
     // Coherence control holds every CPU-side cache request while the updated
     // data line is ordered against the instruction cache. The triggering data
@@ -296,6 +430,12 @@ module cortex_m3_soc (
     wire data_request_is_apb =
         (core_data_addr[31:20] == 12'hE00) &&
         (core_data_addr[19:16] >= 4'h4);
+    wire data_request_is_internal_axi_peripheral =
+        (core_data_addr[31:12] == QSPI_ADDRESS_PAGE) ||
+        (core_data_addr[31:12] == GPIO_ADDRESS_PAGE);
+    wire data_request_is_peripheral =
+        data_request_is_apb ||
+        data_request_is_internal_axi_peripheral;
     wire data_mem_is_apb =
         (data_burst_addr[31:20] == 12'hE00) &&
         (data_burst_addr[19:16] >= 4'h4);
@@ -306,13 +446,13 @@ module cortex_m3_soc (
     // preserves explicit C=1/B=0 write-through regions even when their
     // address lies in a RAM range whose default policy is write-back.
     wire data_write_policy =
-        !data_request_is_apb &&
+        !data_request_is_peripheral &&
         data_cacheable && data_bufferable;
 
     wire data_write_completed =
         core_data_req && core_data_we &&
         data_cache_ready && !data_cache_error &&
-        !data_request_is_apb;
+        !data_request_is_peripheral;
     wire coherence_gate =
         coherence_active_q || data_write_completed;
 
@@ -327,11 +467,131 @@ module cortex_m3_soc (
     assign core_data_error = data_cache_error && !coherence_active_q;
 
     assign data_burst_rdata =
-        data_mem_is_apb ? data_apb_rdata : data_axi_rdata;
+        data_mem_is_apb ? data_apb_rdata : data_master_rdata;
     assign data_burst_ready =
-        data_mem_is_apb ? data_apb_ready : data_axi_ready;
+        data_mem_is_apb ? data_apb_ready : data_master_ready;
     assign data_burst_error =
-        data_mem_is_apb ? data_apb_error : data_axi_error;
+        data_mem_is_apb ? data_apb_error : data_master_error;
+
+    // Internal device AXI decode. The cache burst master permits one
+    // outstanding command and holds the address until completion, so the
+    // address is a stable route select for every channel of that command.
+    wire data_mem_is_qspi =
+        (data_burst_addr[31:12] == QSPI_ADDRESS_PAGE);
+    wire data_mem_is_gpio =
+        (data_burst_addr[31:12] == GPIO_ADDRESS_PAGE);
+    wire data_mem_is_internal_axi =
+        data_mem_is_qspi || data_mem_is_gpio;
+
+    assign qspi_axi_awid    = data_axi_awid;
+    assign qspi_axi_awaddr  = data_axi_awaddr;
+    assign qspi_axi_awlen   = data_axi_awlen;
+    assign qspi_axi_awsize  = data_axi_awsize;
+    assign qspi_axi_awburst = data_axi_awburst;
+    assign qspi_axi_awprot  = data_axi_awprot;
+    assign qspi_axi_awvalid = data_axi_awvalid && data_mem_is_qspi;
+    assign qspi_axi_bready  = data_axi_bready && data_mem_is_qspi;
+    assign qspi_axi_arid    = data_axi_arid;
+    assign qspi_axi_araddr  = data_axi_araddr;
+    assign qspi_axi_arlen   = data_axi_arlen;
+    assign qspi_axi_arsize  = data_axi_arsize;
+    assign qspi_axi_arburst = data_axi_arburst;
+    assign qspi_axi_arprot  = data_axi_arprot;
+    assign qspi_axi_arvalid = data_axi_arvalid && data_mem_is_qspi;
+    assign qspi_axi_rready  = data_axi_rready && data_mem_is_qspi;
+
+    assign gpio_axi_awid    = data_axi_awid;
+    assign gpio_axi_awaddr  = data_axi_awaddr;
+    assign gpio_axi_awlen   = data_axi_awlen;
+    assign gpio_axi_awsize  = data_axi_awsize;
+    assign gpio_axi_awburst = data_axi_awburst;
+    assign gpio_axi_awprot  = data_axi_awprot;
+    assign gpio_axi_awvalid = data_axi_awvalid && data_mem_is_gpio;
+    assign gpio_axi_bready  = data_axi_bready && data_mem_is_gpio;
+    assign gpio_axi_arid    = data_axi_arid;
+    assign gpio_axi_araddr  = data_axi_araddr;
+    assign gpio_axi_arlen   = data_axi_arlen;
+    assign gpio_axi_arsize  = data_axi_arsize;
+    assign gpio_axi_arburst = data_axi_arburst;
+    assign gpio_axi_arprot  = data_axi_arprot;
+    assign gpio_axi_arvalid = data_axi_arvalid && data_mem_is_gpio;
+    assign gpio_axi_rready  = data_axi_rready && data_mem_is_gpio;
+
+    // Unselected internal devices see no write-data beat or response handshake.
+    assign qspi_axi_wvalid = data_axi_wvalid && data_mem_is_qspi;
+    assign qspi_axi_wlast  = data_axi_wlast;
+    assign qspi_axi_wdata  = data_axi_wdata;
+    assign qspi_axi_wstrb  = data_axi_wstrb;
+    assign gpio_axi_wvalid = data_axi_wvalid && data_mem_is_gpio;
+    assign gpio_axi_wlast  = data_axi_wlast;
+    assign gpio_axi_wdata  = data_axi_wdata;
+    assign gpio_axi_wstrb  = data_axi_wstrb;
+
+    assign data_axi_awready =
+        data_mem_is_qspi ? qspi_axi_awready :
+        data_mem_is_gpio ? gpio_axi_awready :
+                           m_axi_d_awready;
+    assign data_axi_wready =
+        data_mem_is_qspi ? qspi_axi_wready :
+        data_mem_is_gpio ? gpio_axi_wready :
+                           m_axi_d_wready;
+    assign data_axi_bid =
+        data_mem_is_qspi ? qspi_axi_bid :
+        data_mem_is_gpio ? gpio_axi_bid :
+                           m_axi_d_bid;
+    assign data_axi_bresp =
+        data_mem_is_qspi ? qspi_axi_bresp :
+        data_mem_is_gpio ? gpio_axi_bresp :
+                           m_axi_d_bresp;
+    assign data_axi_bvalid =
+        data_mem_is_qspi ? qspi_axi_bvalid :
+        data_mem_is_gpio ? gpio_axi_bvalid :
+                           m_axi_d_bvalid;
+    assign data_axi_arready =
+        data_mem_is_qspi ? qspi_axi_arready :
+        data_mem_is_gpio ? gpio_axi_arready :
+                           m_axi_d_arready;
+    assign data_axi_rid =
+        data_mem_is_qspi ? qspi_axi_rid :
+        data_mem_is_gpio ? gpio_axi_rid :
+                           m_axi_d_rid;
+    assign data_axi_rdata =
+        data_mem_is_qspi ? qspi_axi_rdata :
+        data_mem_is_gpio ? gpio_axi_rdata :
+                           m_axi_d_rdata;
+    assign data_axi_rresp =
+        data_mem_is_qspi ? qspi_axi_rresp :
+        data_mem_is_gpio ? gpio_axi_rresp :
+                           m_axi_d_rresp;
+    assign data_axi_rlast =
+        data_mem_is_qspi ? qspi_axi_rlast :
+        data_mem_is_gpio ? gpio_axi_rlast :
+                           m_axi_d_rlast;
+    assign data_axi_rvalid =
+        data_mem_is_qspi ? qspi_axi_rvalid :
+        data_mem_is_gpio ? gpio_axi_rvalid :
+                           m_axi_d_rvalid;
+
+    assign m_axi_d_awid    = data_axi_awid;
+    assign m_axi_d_awaddr  = data_axi_awaddr;
+    assign m_axi_d_awlen   = data_axi_awlen;
+    assign m_axi_d_awsize  = data_axi_awsize;
+    assign m_axi_d_awburst = data_axi_awburst;
+    assign m_axi_d_awprot  = data_axi_awprot;
+    assign m_axi_d_awvalid = data_axi_awvalid && !data_mem_is_internal_axi;
+    assign m_axi_d_wdata   = data_axi_wdata;
+    assign m_axi_d_wstrb   = data_axi_wstrb;
+    assign m_axi_d_wlast   = data_axi_wlast;
+    assign m_axi_d_wvalid  = data_axi_wvalid && !data_mem_is_internal_axi;
+    assign m_axi_d_bready  = data_axi_bready && !data_mem_is_internal_axi;
+    assign m_axi_d_arid    = data_axi_arid;
+    assign m_axi_d_araddr  = data_axi_araddr;
+    assign m_axi_d_arlen   = data_axi_arlen;
+    assign m_axi_d_arsize  = data_axi_arsize;
+    assign m_axi_d_arburst = data_axi_arburst;
+    assign m_axi_d_arprot  = data_axi_arprot;
+    assign m_axi_d_arvalid = data_axi_arvalid && !data_mem_is_internal_axi;
+    assign m_axi_d_rready  = data_axi_rready && !data_mem_is_internal_axi;
 
     always @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
@@ -599,7 +859,7 @@ module cortex_m3_soc (
         .cpu_we(core_data_we),
         .cpu_wdata(core_data_wdata),
         .cpu_wstrb(core_data_wstrb),
-        .cpu_cacheable(data_cacheable && !data_request_is_apb),
+        .cpu_cacheable(data_cacheable && !data_request_is_peripheral),
         .cpu_rdata(data_cpu_rdata),
         .cpu_ready(data_cache_ready),
         .cpu_error(data_cache_error),
@@ -625,40 +885,40 @@ module cortex_m3_soc (
         .burst_len(data_burst_len),
         .burst_wdata(data_burst_wdata),
         .burst_wstrb(data_burst_wstrb),
-        .burst_rdata(data_axi_rdata),
-        .burst_ready(data_axi_ready),
-        .burst_error(data_axi_error),
-        .m_axi_awid(m_axi_d_awid),
-        .m_axi_awaddr(m_axi_d_awaddr),
-        .m_axi_awlen(m_axi_d_awlen),
-        .m_axi_awsize(m_axi_d_awsize),
-        .m_axi_awburst(m_axi_d_awburst),
-        .m_axi_awprot(m_axi_d_awprot),
-        .m_axi_awvalid(m_axi_d_awvalid),
-        .m_axi_awready(m_axi_d_awready),
-        .m_axi_wdata(m_axi_d_wdata),
-        .m_axi_wstrb(m_axi_d_wstrb),
-        .m_axi_wlast(m_axi_d_wlast),
-        .m_axi_wvalid(m_axi_d_wvalid),
-        .m_axi_wready(m_axi_d_wready),
-        .m_axi_bid(m_axi_d_bid),
-        .m_axi_bresp(m_axi_d_bresp),
-        .m_axi_bvalid(m_axi_d_bvalid),
-        .m_axi_bready(m_axi_d_bready),
-        .m_axi_arid(m_axi_d_arid),
-        .m_axi_araddr(m_axi_d_araddr),
-        .m_axi_arlen(m_axi_d_arlen),
-        .m_axi_arsize(m_axi_d_arsize),
-        .m_axi_arburst(m_axi_d_arburst),
-        .m_axi_arprot(m_axi_d_arprot),
-        .m_axi_arvalid(m_axi_d_arvalid),
-        .m_axi_arready(m_axi_d_arready),
-        .m_axi_rid(m_axi_d_rid),
-        .m_axi_rdata(m_axi_d_rdata),
-        .m_axi_rresp(m_axi_d_rresp),
-        .m_axi_rlast(m_axi_d_rlast),
-        .m_axi_rvalid(m_axi_d_rvalid),
-        .m_axi_rready(m_axi_d_rready)
+        .burst_rdata(data_master_rdata),
+        .burst_ready(data_master_ready),
+        .burst_error(data_master_error),
+        .m_axi_awid(data_axi_awid),
+        .m_axi_awaddr(data_axi_awaddr),
+        .m_axi_awlen(data_axi_awlen),
+        .m_axi_awsize(data_axi_awsize),
+        .m_axi_awburst(data_axi_awburst),
+        .m_axi_awprot(data_axi_awprot),
+        .m_axi_awvalid(data_axi_awvalid),
+        .m_axi_awready(data_axi_awready),
+        .m_axi_wdata(data_axi_wdata),
+        .m_axi_wstrb(data_axi_wstrb),
+        .m_axi_wlast(data_axi_wlast),
+        .m_axi_wvalid(data_axi_wvalid),
+        .m_axi_wready(data_axi_wready),
+        .m_axi_bid(data_axi_bid),
+        .m_axi_bresp(data_axi_bresp),
+        .m_axi_bvalid(data_axi_bvalid),
+        .m_axi_bready(data_axi_bready),
+        .m_axi_arid(data_axi_arid),
+        .m_axi_araddr(data_axi_araddr),
+        .m_axi_arlen(data_axi_arlen),
+        .m_axi_arsize(data_axi_arsize),
+        .m_axi_arburst(data_axi_arburst),
+        .m_axi_arprot(data_axi_arprot),
+        .m_axi_arvalid(data_axi_arvalid),
+        .m_axi_arready(data_axi_arready),
+        .m_axi_rid(data_axi_rid),
+        .m_axi_rdata(data_axi_rdata),
+        .m_axi_rresp(data_axi_rresp),
+        .m_axi_rlast(data_axi_rlast),
+        .m_axi_rvalid(data_axi_rvalid),
+        .m_axi_rready(data_axi_rready)
     );
 
     m3_apb_burst_adapter peripheral_apb (
@@ -673,14 +933,127 @@ module cortex_m3_soc (
         .burst_rdata(data_apb_rdata),
         .burst_ready(data_apb_ready),
         .burst_error(data_apb_error),
-        .m_apb_psel(m_apb_psel),
-        .m_apb_penable(m_apb_penable),
-        .m_apb_pwrite(m_apb_pwrite),
-        .m_apb_paddr(m_apb_paddr),
-        .m_apb_pwdata(m_apb_pwdata),
-        .m_apb_pstrb(m_apb_pstrb),
-        .m_apb_pready(m_apb_pready),
-        .m_apb_prdata(m_apb_prdata),
-        .m_apb_pslverr(m_apb_pslverr)
+        .m_apb_psel(peripheral_apb_psel),
+        .m_apb_penable(peripheral_apb_penable),
+        .m_apb_pwrite(peripheral_apb_pwrite),
+        .m_apb_paddr(peripheral_apb_paddr),
+        .m_apb_pwdata(peripheral_apb_pwdata),
+        .m_apb_pstrb(peripheral_apb_pstrb),
+        .m_apb_pready(peripheral_apb_pready),
+        .m_apb_prdata(peripheral_apb_prdata),
+        .m_apb_pslverr(peripheral_apb_pslverr)
+    );
+
+    // APB decode. The UART owns only 0xE0041000-0xE0041FFF; all other
+    // peripheral-aperture traffic remains visible on the external APB pins.
+    assign m_apb_psel    = peripheral_apb_psel && !uart_selected;
+    assign m_apb_penable = peripheral_apb_penable && !uart_selected;
+    assign m_apb_pwrite  = peripheral_apb_pwrite;
+    assign m_apb_paddr   = peripheral_apb_paddr;
+    assign m_apb_pwdata  = peripheral_apb_pwdata;
+    assign m_apb_pstrb   = peripheral_apb_pstrb;
+
+    assign peripheral_apb_pready =
+        uart_selected ? uart_apb_pready : m_apb_pready;
+    assign peripheral_apb_prdata =
+        uart_selected ? uart_apb_prdata : m_apb_prdata;
+    assign peripheral_apb_pslverr =
+        uart_selected ? uart_apb_pslverr : m_apb_pslverr;
+
+    m3_uart uart (
+        .clk(clk),
+        .reset_n(reset_n),
+        .psel(peripheral_apb_psel && uart_selected),
+        .penable(peripheral_apb_penable),
+        .pwrite(peripheral_apb_pwrite),
+        .paddr(peripheral_apb_paddr),
+        .pwdata(peripheral_apb_pwdata),
+        .pstrb(peripheral_apb_pstrb),
+        .pready(uart_apb_pready),
+        .prdata(uart_apb_prdata),
+        .pslverr(uart_apb_pslverr),
+        .uart_txd(uart_txd),
+        .uart_rxd(uart_rxd),
+        .uart_irq(uart_irq)
+    );
+
+    m3_qspi qspi (
+        .clk(clk),
+        .reset_n(reset_n),
+        .s_axi_awid(qspi_axi_awid),
+        .s_axi_awaddr(qspi_axi_awaddr),
+        .s_axi_awlen(qspi_axi_awlen),
+        .s_axi_awsize(qspi_axi_awsize),
+        .s_axi_awburst(qspi_axi_awburst),
+        .s_axi_awprot(qspi_axi_awprot),
+        .s_axi_awvalid(qspi_axi_awvalid),
+        .s_axi_awready(qspi_axi_awready),
+        .s_axi_wdata(data_axi_wdata),
+        .s_axi_wstrb(data_axi_wstrb),
+        .s_axi_wlast(qspi_axi_wlast),
+        .s_axi_wvalid(qspi_axi_wvalid),
+        .s_axi_wready(qspi_axi_wready),
+        .s_axi_bid(qspi_axi_bid),
+        .s_axi_bresp(qspi_axi_bresp),
+        .s_axi_bvalid(qspi_axi_bvalid),
+        .s_axi_bready(qspi_axi_bready),
+        .s_axi_arid(qspi_axi_arid),
+        .s_axi_araddr(qspi_axi_araddr),
+        .s_axi_arlen(qspi_axi_arlen),
+        .s_axi_arsize(qspi_axi_arsize),
+        .s_axi_arburst(qspi_axi_arburst),
+        .s_axi_arprot(qspi_axi_arprot),
+        .s_axi_arvalid(qspi_axi_arvalid),
+        .s_axi_arready(qspi_axi_arready),
+        .s_axi_rid(qspi_axi_rid),
+        .s_axi_rdata(qspi_axi_rdata),
+        .s_axi_rresp(qspi_axi_rresp),
+        .s_axi_rlast(qspi_axi_rlast),
+        .s_axi_rvalid(qspi_axi_rvalid),
+        .s_axi_rready(qspi_axi_rready),
+        .spi_sclk(qspi_sclk),
+        .spi_cs_n(qspi_cs_n),
+        .spi_io_out(qspi_io_out),
+        .spi_io_oe(qspi_io_oe),
+        .spi_io_in(qspi_io_in),
+        .qspi_irq(qspi_irq)
+    );
+
+    m3_gpio gpio (
+        .clk(clk),
+        .reset_n(reset_n),
+        .s_axi_awid(gpio_axi_awid),
+        .s_axi_awaddr(gpio_axi_awaddr),
+        .s_axi_awlen(gpio_axi_awlen),
+        .s_axi_awsize(gpio_axi_awsize),
+        .s_axi_awburst(gpio_axi_awburst),
+        .s_axi_awprot(gpio_axi_awprot),
+        .s_axi_awvalid(gpio_axi_awvalid),
+        .s_axi_awready(gpio_axi_awready),
+        .s_axi_wdata(data_axi_wdata),
+        .s_axi_wstrb(data_axi_wstrb),
+        .s_axi_wlast(gpio_axi_wlast),
+        .s_axi_wvalid(gpio_axi_wvalid),
+        .s_axi_wready(gpio_axi_wready),
+        .s_axi_bid(gpio_axi_bid),
+        .s_axi_bresp(gpio_axi_bresp),
+        .s_axi_bvalid(gpio_axi_bvalid),
+        .s_axi_bready(gpio_axi_bready),
+        .s_axi_arid(gpio_axi_arid),
+        .s_axi_araddr(gpio_axi_araddr),
+        .s_axi_arlen(gpio_axi_arlen),
+        .s_axi_arsize(gpio_axi_arsize),
+        .s_axi_arburst(gpio_axi_arburst),
+        .s_axi_arprot(gpio_axi_arprot),
+        .s_axi_arvalid(gpio_axi_arvalid),
+        .s_axi_arready(gpio_axi_arready),
+        .s_axi_rid(gpio_axi_rid),
+        .s_axi_rdata(gpio_axi_rdata),
+        .s_axi_rresp(gpio_axi_rresp),
+        .s_axi_rlast(gpio_axi_rlast),
+        .s_axi_rvalid(gpio_axi_rvalid),
+        .s_axi_rready(gpio_axi_rready),
+        .gpio_pad(gpio_pad),
+        .gpio_irq(gpio_irq)
     );
 endmodule

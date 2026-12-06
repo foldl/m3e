@@ -33,6 +33,7 @@ module m3_apb_burst_adapter (
     wire single_beat_request = burst_req && (burst_len == 4'd0);
     wire bridge_ready;
     wire bridge_error;
+    wire [31:0] bridge_rdata;
 
     m3_apb_bridge bridge (
         .clk(clk),
@@ -42,7 +43,7 @@ module m3_apb_burst_adapter (
         .cpu_we(burst_we),
         .cpu_wdata(burst_wdata[31:0]),
         .cpu_wstrb(burst_we ? burst_wstrb[3:0] : 4'b0000),
-        .cpu_rdata(),
+        .cpu_rdata(bridge_rdata),
         .cpu_ready(bridge_ready),
         .cpu_error(bridge_error),
         .m_apb_psel(m_apb_psel),
@@ -56,10 +57,10 @@ module m3_apb_burst_adapter (
         .m_apb_pslverr(m_apb_pslverr)
     );
 
-    // The APB bridge does not return read data when ready is deasserted.
-    // Preserve the low word so the held-burst read payload always has a
-    // defined upper 96 bits.
-    assign burst_rdata = {96'b0, m_apb_prdata};
+    // The APB bridge captures PRDATA on the completion edge. Forward that
+    // retained value: live PRDATA is no longer valid after PSEL deasserts,
+    // while the burst requester may sample one cycle later.
+    assign burst_rdata = {96'b0, bridge_rdata};
     assign burst_ready = burst_req && (burst_len == 4'd0) && bridge_ready;
     assign burst_error =
         (burst_req && (burst_len != 4'd0)) ||

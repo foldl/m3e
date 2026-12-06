@@ -81,6 +81,9 @@ run_test tb_m3_apb_bridge \
 run_test tb_m3_apb_burst_adapter \
     sim/bus/tb_m3_apb_burst_adapter.v rtl/bus/m3_apb_burst_adapter.v \
     rtl/bus/m3_apb_bridge.v sim/m3_apb_test_reg.v
+run_test tb_m3_axi4_register_slave \
+    sim/bus/tb_m3_axi4_register_slave.v \
+    rtl/bus/m3_axi4_register_slave.v
 run_test tb_m3_axi4_burst_master \
     sim/bus/tb_m3_axi4_burst_master.v \
     sim/m3_axi4_burst_memory_model.v \
@@ -97,6 +100,14 @@ run_test tb_m3_system_debug \
 run_test tb_m3_swj_dp \
     sim/debug/tb_m3_swj_dp.v sim/debug/m3_dap_apb_memory.v \
     rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_test tb_m3_uart \
+    sim/peripherals/tb_m3_uart.v rtl/peripherals/m3_uart.v
+run_test tb_m3_qspi \
+    sim/peripherals/tb_m3_qspi.v rtl/peripherals/m3_qspi.v \
+    rtl/bus/m3_axi4_register_slave.v
+run_test tb_m3_gpio \
+    sim/peripherals/tb_m3_gpio.v rtl/peripherals/m3_gpio.v \
+    rtl/bus/m3_axi4_register_slave.v
 
 echo
 echo "PASS: all available M3E unit tests"

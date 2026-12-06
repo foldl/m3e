@@ -1,6 +1,6 @@
-# M3E-3 Compatibility Matrix
+# M3E-4 Compatibility Matrix
 
-This matrix records the implemented M3E-3 baseline and the remaining
+This matrix records the implemented M3E-4 baseline and the remaining
 differences from a commercial Cortex-M3. An item is marked supported only when
 RTL and directed or integrated verification exist.
 
@@ -90,7 +90,11 @@ RTL and directed or integrated verification exist.
 | AXI burst subset | Supported: one to four 32-bit beats, `AxSIZE=2`, `AxBURST=INCR`, one-bit IDs fixed to zero, byte strobes, `WLAST`/`RLAST`, AW/W in either order, and non-OKAY response to burst error |
 | Outstanding/interleaving | One outstanding transaction per AXI master; no multi-ID operation or write interleaving |
 | AXI4-Lite | Legacy standalone bridge remains available but is not instantiated on either SoC cache path |
-| APB peripherals | Supported through one APB burst adapter/master at `0xE0040000-0xE00FFFFF`, with wait states and `PSLVERR` mapped to burst error |
+| APB peripherals | Supported through one APB burst adapter/master; the UART is internal at `0xE0041000-0xE0041FFF`, and other aperture addresses remain external |
+| AXI peripherals | Supported: internal QSPI at `0x40000000-0x40000FFF` and GPIO at `0x40001000-0x40001FFF` use single-beat full AXI4 register accesses |
+| UART | Supported: APB slave, independent 16-byte TX/RX FIFOs, 8N1 framing, integer system-clock baud divisor, error status, and interrupt output |
+| QSPI | Supported: indirect FIFO transactions, SPI mode 0-3, integer clock divider, single/dual/quad command/address/data lanes, dummy cycles, and interrupt output |
+| GPIO | Supported: 32 bidirectional pads, direction/output/input registers, atomic set/clear/toggle aliases, edge interrupt enables, and interrupt output |
 | Debug APB | Supported: legacy `dbg_*` and SWJ-DP/MEM-AP share an arbitrated debug router; CoreDebug, DWT/FPB, and SCS are routed by normalized address, with DAP priority |
 
 ## Exceptions and System Control
@@ -137,6 +141,12 @@ RTL and directed or integrated verification exist.
 - AXI IDs beyond one bit, more than one outstanding transaction per master,
   write interleaving, and interconnect-level cache coherence are not
   implemented.
+- The UART is fixed to 8N1 and has no parity, hardware flow control, or
+  fractional baud divider.
+- The QSPI controller provides FIFO-backed indirect transactions; it does not
+  implement execute-in-place memory-mapped flash reads or external DMA.
+- GPIO edge detection uses the raw pad input. Physical pad synchronizers,
+  debounce filters, and glitch filters are board-integration responsibilities.
 - The DAP implements DP bank zero and one word-only APB MEM-AP. It has no ROM
   table, AP banking beyond zero, AP `IDR` via bank `F`, byte/halfword transfers,
   packed transfers, HABORT sideband, or physical two-/four-wire pin switching.

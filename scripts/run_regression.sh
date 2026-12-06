@@ -36,6 +36,10 @@ tests=(
     tb_m3_apb_bridge
     tb_m3_axi4_burst_master
     tb_m3_apb_burst_adapter
+    tb_m3_axi4_register_slave
+    tb_m3_uart
+    tb_m3_qspi
+    tb_m3_gpio
     tb_m3_fpb
     tb_m3_dwt
     tb_m3_trace_unit
@@ -63,6 +67,7 @@ tests=(
     tb_m3_soc_wb_sram
     tb_m3_soc_mpu_fault
     tb_m3_soc_coherence
+    tb_m3_soc_cpu_peripherals
     tb_m3_irq
     tb_cortex_m3_core
 )
@@ -129,6 +134,11 @@ for top in "${tests[@]}"; do
         tb_m3_soc_coherence)
             run_args=(
                 "+MEMFILE=tests/soc_cache_coherence.hex"
+            )
+            ;;
+        tb_m3_soc_cpu_peripherals)
+            run_args=(
+                "+MEMFILE=tests/soc_peripherals.hex"
             )
             ;;
         *)

@@ -194,6 +194,8 @@ module tb_m3_soc_wb_sram;
         .m_apb_pready(apb_pready),
         .m_apb_prdata(apb_prdata),
         .m_apb_pslverr(apb_pslverr),
+        .uart_rxd(1'b1),
+        .qspi_io_in(4'b0000),
         .dbg_psel(1'b0),
         .dbg_penable(1'b0),
         .dbg_pwrite(1'b0),

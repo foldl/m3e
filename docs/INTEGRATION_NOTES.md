@@ -1,4 +1,4 @@
-# M3E-3 Integration Notes
+# M3E-4 Integration Notes
 
 ## Integration Levels
 
@@ -6,11 +6,13 @@
 instruction and data ports, internal SCS/PPB, MPU/default-map checking,
 MemManage selection, DWT/FPB, compact trace, and debug hooks.
 
-`cortex_m3_soc` is the current M3E-3 integration. It adds:
+`cortex_m3_soc` is the current M3E-4 integration. It adds:
 
 - two-way instruction and data caches with maintenance ports;
 - independent instruction/data full AXI4 INCR masters with one-bit IDs;
 - an external APB burst adapter;
+- an internal APB UART at `0xE0041000-0xE0041FFF`;
+- internal QSPI and GPIO slaves on the data AXI path;
 - CoreDebug plus a shared legacy/physical-debug APB router;
 - physical SWD/JTAG SWJ-DP and one word-only MEM-AP; and
 - the compact trace stream at the SoC boundary.
@@ -49,14 +51,17 @@ External data accesses are routed as follows:
 
 | Address range | Destination |
 |---|---|
-| `0xE0040000-0xE00FFFFF` | External APB burst adapter/master |
+| `0x40000000-0x40000FFF` | Internal QSPI controller |
+| `0x40001000-0x40001FFF` | Internal GPIO controller |
+| `0xE0041000-0xE0041FFF` | Internal APB UART |
+| Other `0xE0040000-0xE00FFFFF` addresses | External APB burst adapter/master |
 | Other data addresses | Data cache, then data AXI4 burst master |
 | Instruction addresses | Instruction cache, then instruction AXI4 burst master |
 | `0xE000EDF0-0xE000EDFF` | CoreDebug register subset via the shared debug APB router |
 | `0xE0001000-0xE0002FFF` | Core DWT/FPB system-debug PPB via `debug_ppb_*` |
 | Other `0xE000E000-0xE000EFFF` | Core SCS/MPU PPB via `debug_ppb_*` |
 
-The last three destinations are available to both the legacy `dbg_*` input and
+The debug destinations are available to both the legacy `dbg_*` input and
 the physical SWD/JTAG MEM-AP. The DAP has priority while its `PSEL` is active.
 Legacy 12-bit-style addresses are normalized to `0xE000E...`, allowing a
 transport to use offsets such as `0xDF0` for CoreDebug. Unmapped debug
