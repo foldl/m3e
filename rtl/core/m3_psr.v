@@ -26,6 +26,8 @@ module m3_psr (
     input  wire [31:0] returned_xpsr,
 
     input  wire        thumb_clear,
+    input  wire        debug_write,
+    input  wire [31:0] debug_value,
 
     output wire        flag_n,
     output wire        flag_z,
@@ -53,6 +55,11 @@ module m3_psr (
         if (!reset_n) begin
             // ARMv7-M resets into Thread mode, privileged, Thumb state.
             xpsr_q <= 32'h0100_0000;
+        end else if (debug_write) begin
+            // Debug state may write all architecturally defined xPSR bits,
+            // including IT and T, while reserved bits remain RAZ/WI.
+            xpsr_q <= (debug_value & 32'hF7FF_09FF) |
+                      {debug_value[24], 31'b0};
         end else if (exception_return) begin
             // Only architecturally defined xPSR state is restored. Reserved
             // bits that software must treat as zero are forced to zero.

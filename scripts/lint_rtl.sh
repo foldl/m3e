@@ -18,3 +18,12 @@ fi
 iverilog -g2005 -Wall -I rtl -t null "${rtl_files[@]}"
 echo "PASS: Icarus Verilog syntax/elaboration check"
 
+# Elaborate each integration top explicitly.  Without -s, Icarus also treats
+# every otherwise-uninstantiated module as a root, which can hide a top-level
+# integration error behind a successful standalone-module elaboration.
+iverilog -g2005 -Wall -I rtl -s cortex_m3_core -t null "${rtl_files[@]}"
+echo "PASS: Icarus Verilog cortex_m3_core elaboration check"
+
+iverilog -g2005 -Wall -I rtl -s cortex_m3_soc -t null "${rtl_files[@]}"
+echo "PASS: Icarus Verilog cortex_m3_soc elaboration check"
+

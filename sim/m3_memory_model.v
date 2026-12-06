@@ -63,6 +63,48 @@ module m3_memory_model #(
         end
     endfunction
 
+    // Load the byte-per-line hex images used by the regression without
+    // requiring the file to fill the entire memory array. $readmemh reports a
+    // warning when it reaches EOF before the requested range, while this loop
+    // intentionally stops at either EOF or the end of the memory.
+    task load_hex_file;
+        input [8*260-1:0] file_name;
+        integer file_handle;
+        integer characters_read;
+        integer scan_status;
+        integer load_index;
+        reg [8*32-1:0] line;
+        reg [31:0] address_value;
+        reg [31:0] byte_value;
+        begin
+            file_handle = $fopen(file_name, "r");
+            if (file_handle == 0) begin
+                $display("ERROR: cannot open memory image %0s", file_name);
+            end else begin
+                load_index = 0;
+                while (!$feof(file_handle)) begin
+                    line = 0;
+                    characters_read = $fgets(line, file_handle);
+                    if (characters_read > 0) begin
+                        scan_status = $sscanf(line, "@%h", address_value);
+                        if (scan_status == 1) begin
+                            load_index = address_value &
+                                         (MEM_BYTES - 1);
+                        end else begin
+                            scan_status = $sscanf(line, "%h", byte_value);
+                            if ((scan_status == 1) &&
+                                (load_index < MEM_BYTES)) begin
+                                memory[load_index] = byte_value[7:0];
+                                load_index = load_index + 1;
+                            end
+                        end
+                    end
+                end
+                $fclose(file_handle);
+            end
+        end
+    endtask
+
     initial begin
         for (init_index = 0; init_index < MEM_BYTES;
              init_index = init_index + 1) begin
@@ -72,10 +114,10 @@ module m3_memory_model #(
         // An explicit parameter is useful in a self-contained testbench.
         // The plusarg allows a script to select a program without recompiling.
         if (INIT_FILE != "") begin
-            $readmemh(INIT_FILE, memory);
+            load_hex_file(INIT_FILE);
         end
         if ($value$plusargs("MEMFILE=%s", init_file_name)) begin
-            $readmemh(init_file_name, memory);
+            load_hex_file(init_file_name);
         end
     end
 

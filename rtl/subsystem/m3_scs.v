@@ -297,6 +297,10 @@ module m3_scs (
                 ccr_q[8] <= value[8];
                 ccr_q[9] <= value[9];
             end
+            if (strobes[2]) begin
+                ccr_q[16] <= value[16];
+                ccr_q[17] <= value[17];
+            end
         end
     endtask
 endmodule

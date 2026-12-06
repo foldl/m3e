@@ -28,9 +28,31 @@ module cortex_m3_core (
 
     input  wire [15:0] irq,
     input  wire        event_in,
+
+    // Halting-debug control and architectural register-transfer channel.
+    input  wire        debug_halt_request,
+    input  wire        debug_resume_request,
+    input  wire        debug_step_request,
+    input  wire        debug_reg_access_valid,
+    input  wire        debug_reg_access_write,
+    input  wire [6:0]  debug_reg_selector,
+    input  wire [31:0] debug_reg_write_data,
+
     output wire        sleep,
     output wire        lockup,
-    output wire        fault
+    output wire        fault,
+    output wire        core_halted,
+    output wire        core_retired,
+    output wire        core_reg_ready,
+    output wire [31:0] core_reg_read_data,
+
+    // Memory attributes and cache enables for the SoC wrapper.
+    output wire        instr_cacheable,
+    output wire        data_cacheable,
+    output wire        data_bufferable,
+    output wire        data_shareable,
+    output wire        icache_enable,
+    output wire        dcache_enable
 );
     // Main instruction-boundary controller.
     localparam [4:0] CORE_READY       = 5'd0;
@@ -424,6 +446,29 @@ module cortex_m3_core (
     reg        sleep_q;
     reg        fault_q;
     reg        lockup_q;
+    reg        debug_halted_q;
+    reg        debug_halt_pending_q;
+    reg        debug_step_active_q;
+    reg        debug_step_waiting_q;
+    wire       debug_register_transfer =
+        debug_halted_q && debug_reg_access_valid;
+    wire       debug_register_write =
+        debug_register_transfer && debug_reg_access_write;
+    wire       debug_write_pc =
+        debug_register_write && (debug_reg_selector == 7'h0F);
+    wire       debug_write_xpsr =
+        debug_register_write && (debug_reg_selector == 7'h10);
+    wire       debug_write_special =
+        debug_register_write && (debug_reg_selector == 7'h14);
+    wire       psr_debug_write = debug_write_xpsr;
+    wire       debug_instruction_allowed =
+        !debug_halted_q && !debug_halt_pending_q &&
+        !debug_step_waiting_q && !debug_halt_request &&
+        !debug_step_request;
+    wire       debug_blocks_execution =
+        debug_halted_q || debug_halt_pending_q ||
+        debug_step_waiting_q || debug_halt_request ||
+        debug_step_request;
 
     wire flag_n;
     wire flag_z;
@@ -483,6 +528,8 @@ module cortex_m3_core (
         .exception_return(psr_exception_return),
         .returned_xpsr(psr_returned_xpsr),
         .thumb_clear(psr_thumb_clear),
+        .debug_write(psr_debug_write),
+        .debug_value(debug_reg_write_data),
         .flag_n(flag_n),
         .flag_z(flag_z),
         .flag_c(flag_c),
@@ -580,6 +627,8 @@ module cortex_m3_core (
     wire        rf_write_enable;
     wire [3:0]  rf_write_addr;
     wire [31:0] rf_write_data;
+    wire        rf_sp_bank_override;
+    wire        rf_sp_bank_override_process;
 
     m3_regfile regfile (
         .clk(clk),
@@ -596,13 +645,47 @@ module cortex_m3_core (
         .write_addr(rf_write_addr),
         .write_data(rf_write_data),
         .use_process_sp(control_q[1] && (current_exception == 9'b0)),
-        .sp_bank_override(1'b0),
-        .sp_bank_override_process(1'b0),
+        .sp_bank_override(rf_sp_bank_override),
+        .sp_bank_override_process(rf_sp_bank_override_process),
         .pc_value(pc_as_gpr),
         .active_sp(active_sp),
         .sp_main(sp_main_value),
         .sp_process(sp_process_value)
     );
+
+    assign core_halted = debug_halted_q;
+    assign core_reg_ready = debug_register_transfer;
+    assign core_retired =
+        (core_state_q == CORE_READY) && instruction_valid &&
+        instruction_accept && !exception_select_valid;
+
+    assign rf_sp_bank_override =
+        debug_register_write &&
+        ((debug_reg_selector == 7'h11) ||
+         (debug_reg_selector == 7'h12));
+    assign rf_sp_bank_override_process =
+        debug_reg_selector == 7'h12;
+
+    reg [31:0] debug_register_read_comb;
+    always @* begin
+        case (debug_reg_selector)
+            7'h00, 7'h01, 7'h02, 7'h03, 7'h04,
+            7'h05, 7'h06, 7'h07, 7'h08, 7'h09,
+            7'h0A, 7'h0B, 7'h0C, 7'h0E:
+                debug_register_read_comb = rf_data_a;
+            7'h0D: debug_register_read_comb = active_sp;
+            7'h0F: debug_register_read_comb = architectural_pc_q;
+            7'h10: debug_register_read_comb = xpsr_value;
+            7'h11: debug_register_read_comb = sp_main_value;
+            7'h12: debug_register_read_comb = sp_process_value;
+            7'h14: debug_register_read_comb = {
+                control_q, faultmask_q[7:0], basepri_q[7:0],
+                primask_q[7:0]
+            };
+            default: debug_register_read_comb = 32'b0;
+        endcase
+    end
+    assign core_reg_read_data = debug_register_read_comb;
 
     wire        alu_shift_enable;
     wire [1:0]  alu_shift_type;
@@ -846,6 +929,10 @@ module cortex_m3_core (
     wire is_div_instruction = (dec_op_group == `M3_OP_DIV);
     wire is_mul_instruction = (dec_op_group == `M3_OP_MUL);
     wire is_multi_instruction = dec_is_multiple;
+    wire debug_step_multicycle =
+        is_div_instruction ||
+        (is_mul_instruction && dec_result_is_64bit) ||
+        is_multi_instruction || is_load_or_store;
 
     assign pc_as_gpr = instruction_pc + 32'd4;
 
@@ -853,8 +940,11 @@ module cortex_m3_core (
     // source register. Scalar shifts use Rm as the count register and Rdn as
     // the value, so no special redirect of read port A is required.
     assign rf_read_a =
-        (core_state_q == CORE_EXC_STACK_START ||
-         core_state_q == CORE_EXC_STACK_WAIT)
+        (debug_halted_q && debug_reg_access_valid &&
+         !debug_reg_access_write)
+        ? debug_reg_selector[3:0]
+        : (core_state_q == CORE_EXC_STACK_START ||
+           core_state_q == CORE_EXC_STACK_WAIT)
         ? exception_frame_register(exception_frame_index_q)
         : dec_rn;
     assign rf_read_b = dec_rm;
@@ -909,15 +999,17 @@ module cortex_m3_core (
     // Private Peripheral Bus accesses are handled internally by the SCS while
     // ordinary data addresses continue to the external data port.
     wire is_ppb_address =
-        (memory_effective_address_comb[31:16] == 16'hE000);
+        (memory_effective_address_comb[31:12] == 20'hE000E);
     wire scalar_ppb_access =
         (core_state_q == CORE_READY) && instruction_valid &&
         (dec_is_load || dec_is_store) &&
         !dec_is_multiple && !dec_is_dual && is_ppb_address &&
-        !exception_select_valid && !exception_return_request;
+        !exception_select_valid && !exception_return_request &&
+        !debug_blocks_execution;
     assign scs_offset = memory_effective_address_comb[11:0];
     assign scs_write_enable =
-        scalar_ppb_access && dec_is_store && condition_passed;
+        scalar_ppb_access && dec_is_store && condition_passed &&
+        mpu_privileged;
     assign scs_write_data = rf_data_c;
     assign scs_write_strobes =
         (dec_mem_size == `M3_SIZE_BYTE)
@@ -925,6 +1017,104 @@ module cortex_m3_core (
         : (dec_mem_size == `M3_SIZE_HALF)
           ? (memory_effective_address_comb[1] ? 4'b1100 : 4'b0011)
           : 4'b1111;
+
+    wire [11:0] mpu_scs_offset = scs_offset - 12'hD90;
+    wire is_mpu_register_access =
+        (scs_offset >= 12'hD90) && (scs_offset <= 12'hDB8) &&
+        (scs_offset[1:0] == 2'b00);
+    wire [31:0] mpu_read_data;
+    wire [31:0] scs_read_data_extended =
+        is_mpu_register_access ? mpu_read_data : scs_read_data;
+    wire mpu_instruction_fault;
+    wire mpu_data_fault;
+    wire mpu_instruction_cacheable;
+    wire mpu_data_cacheable;
+    wire mpu_data_bufferable;
+    wire mpu_data_shareable;
+    wire [2:0] mpu_data_tex;
+    wire mpu_privileged =
+        (current_exception != 9'b0) || !control_q[0];
+    wire mpu_high_priority_handler =
+        (current_exception == 9'd2) ||
+        (current_exception == 9'd3);
+    wire mpu_check_instruction =
+        (boot_phase_q == BOOT_RUN) && fetch_instr_req &&
+        !debug_blocks_execution;
+    wire [31:0] mpu_scalar_data_address =
+        dec_branch_kind == BR_TABLE
+        ? rf_data_a + (rf_data_b << dec_branch_table_halfword)
+        : memory_effective_address_comb;
+    wire [31:0] mpu_multi_start_address =
+        (dec_address_mode == ADDR_DECREMENT_BEFORE)
+        ? rf_data_a - (count_register_list(dec_reglist) * 4)
+        : rf_data_a;
+    wire [31:0] mpu_data_access_address =
+        (core_state_q == CORE_MULTI_SCAN ||
+         core_state_q == CORE_MULTI_WAIT)
+        ? multi_address_q :
+        (core_state_q == CORE_DUAL_FIRST)
+        ? dual_address_q :
+        (core_state_q == CORE_DUAL_SECOND)
+        ? dual_address_q + 32'd4 :
+        ((core_state_q == CORE_READY) && is_multi_instruction)
+        ? mpu_multi_start_address :
+        mpu_scalar_data_address;
+    wire mpu_data_write =
+        (core_state_q == CORE_MULTI_SCAN ||
+         core_state_q == CORE_MULTI_WAIT)
+        ? !multi_is_load_q :
+        (core_state_q == CORE_DUAL_FIRST ||
+         core_state_q == CORE_DUAL_SECOND)
+        ? !dual_is_load_q :
+        dec_is_store;
+    wire mpu_check_data =
+        ((core_state_q == CORE_READY) && instruction_valid &&
+         (is_load_or_store || is_multi_instruction) &&
+         condition_passed &&
+         !is_ppb_address && !debug_blocks_execution) ||
+        ((core_state_q == CORE_MULTI_SCAN) &&
+         multi_reglist_q[multi_index_q] &&
+         !bus_busy && !bus_done) ||
+        ((core_state_q == CORE_DUAL_FIRST) &&
+         !bus_busy && !bus_done) ||
+        ((core_state_q == CORE_DUAL_SECOND) &&
+         !bus_busy && !bus_done);
+    wire ppb_unprivileged_write_fault =
+        scalar_ppb_access && dec_is_store && condition_passed &&
+        !mpu_privileged;
+
+    m3_mpu memory_protection_unit (
+        .clk(clk),
+        .reset_n(reset_n),
+        .write_enable(scs_write_enable && is_mpu_register_access),
+        .register_offset(mpu_scs_offset[5:0]),
+        .write_data(scs_write_data),
+        .write_strobes(scs_write_strobes),
+        .read_data(mpu_read_data),
+        .privileged(mpu_privileged),
+        .high_priority_handler(mpu_high_priority_handler),
+        .instruction_access(mpu_check_instruction),
+        .instruction_address(fetch_instr_addr),
+        .instruction_allowed(),
+        .instruction_fault(mpu_instruction_fault),
+        .instruction_cacheable(mpu_instruction_cacheable),
+        .data_access(mpu_check_data),
+        .data_write(mpu_data_write),
+        .data_address(mpu_data_access_address),
+        .data_allowed(),
+        .data_fault(mpu_data_fault),
+        .data_cacheable(mpu_data_cacheable),
+        .data_bufferable(mpu_data_bufferable),
+        .data_shareable(mpu_data_shareable),
+        .data_tex(mpu_data_tex)
+    );
+
+    assign instr_cacheable = mpu_instruction_cacheable;
+    assign data_cacheable = mpu_data_cacheable;
+    assign data_bufferable = mpu_data_bufferable;
+    assign data_shareable = mpu_data_shareable;
+    assign icache_enable = scs_ccr[17];
+    assign dcache_enable = scs_ccr[16];
 
     function [3:0] exception_frame_register;
         input [3:0] frame_index;
@@ -972,12 +1162,13 @@ module cortex_m3_core (
         (core_state_q == CORE_READY) && instruction_valid &&
         (dec_branch_kind != BR_NONE) && condition_passed &&
         (dec_branch_kind != BR_TABLE) &&
-        !exception_select_valid;
+        !exception_select_valid && !debug_blocks_execution;
     wire exception_return_request =
         (core_state_q == CORE_READY) && instruction_valid &&
         (current_exception != 9'b0) &&
         (dec_branch_kind == BR_REGISTER) && branch_redirect &&
-        (branch_target[31:28] == 4'hF);
+        (branch_target[31:28] == 4'hF) &&
+        !debug_blocks_execution;
     wire exception_return_valid =
         (branch_target[31:4] == 28'hFFFF_FFF) &&
         ((branch_target[3:0] == 4'h1) ||
@@ -1203,6 +1394,7 @@ module cortex_m3_core (
         (core_state_q == CORE_READY) &&
         instruction_valid && condition_passed &&
         !exception_select_valid && !exception_return_request &&
+        !debug_blocks_execution &&
         dec_reg_write && !is_load_or_store &&
         !is_multi_instruction && !is_div_instruction &&
         !(is_mul_instruction && dec_result_is_64bit) &&
@@ -1251,7 +1443,19 @@ module cortex_m3_core (
         rf_write_addr_comb = dec_rd;
         rf_write_data_comb = execute_result_comb;
 
-        if ((core_state_q == CORE_READY) && exception_select_valid &&
+        if (debug_register_write &&
+            ((debug_reg_selector <= 7'h0C) ||
+             (debug_reg_selector == 7'h0D) ||
+             (debug_reg_selector == 7'h0E) ||
+             (debug_reg_selector == 7'h11) ||
+             (debug_reg_selector == 7'h12))) begin
+            rf_write_enable_comb = 1'b1;
+            rf_write_addr_comb =
+                (debug_reg_selector == 7'h0E) ? 4'd14 : 4'd13;
+            if (debug_reg_selector <= 7'h0C)
+                rf_write_addr_comb = debug_reg_selector[3:0];
+            rf_write_data_comb = debug_reg_write_data;
+        end else if ((core_state_q == CORE_READY) && exception_select_valid &&
             (boot_phase_q == BOOT_RUN)) begin
             rf_write_enable_comb = 1'b1;
             rf_write_addr_comb = 4'd13;
@@ -1295,7 +1499,7 @@ module cortex_m3_core (
                      dec_is_load && !dec_is_multiple && !dec_is_dual) begin
             rf_write_enable_comb = 1'b1;
             rf_write_addr_comb = dec_rd;
-            rf_write_data_comb = scs_read_data;
+            rf_write_data_comb = scs_read_data_extended;
         end else if (scalar_register_write) begin
             rf_write_enable_comb = 1'b1;
             rf_write_data_comb =
@@ -1411,7 +1615,7 @@ module cortex_m3_core (
 
     wire it_instruction_executes =
         (core_state_q == CORE_READY) && instruction_valid &&
-        is_it_instruction;
+        is_it_instruction && !debug_blocks_execution;
     assign psr_it_write =
         it_instruction_executes ||
         ((core_state_q == CORE_READY) && instruction_valid &&
@@ -1424,6 +1628,7 @@ module cortex_m3_core (
     assign psr_alu_flags_write =
         (core_state_q == CORE_READY) && instruction_valid &&
         !exception_select_valid && !exception_return_request &&
+        !debug_blocks_execution &&
         condition_passed && dec_setflags &&
         !(is_load_or_store || is_multi_instruction);
 
@@ -1434,10 +1639,13 @@ module cortex_m3_core (
         !bus_error && (exception_frame_index_q == 4'd7);
     assign psr_exception_entry = exception_vector_complete;
     assign psr_exception_number = exception_number_q;
-    assign psr_exception_return = exception_unstack_complete;
-    assign psr_returned_xpsr = exception_unstack_complete
-                             ? bus_read_data
-                             : exception_restore_xpsr_q;
+    assign psr_exception_return =
+        exception_unstack_complete || debug_write_xpsr;
+    assign psr_returned_xpsr = debug_write_xpsr
+                             ? debug_reg_write_data
+                             : exception_unstack_complete
+                               ? bus_read_data
+                               : exception_restore_xpsr_q;
     assign psr_thumb_clear = 1'b0;
 
     assign scs_exception_enter = exception_vector_complete;
@@ -1447,19 +1655,25 @@ module cortex_m3_core (
     assign scs_svcall_set =
         (core_state_q == CORE_READY) && instruction_valid &&
         !exception_select_valid && !exception_return_request &&
+        !debug_blocks_execution &&
         condition_passed && (dec_system_operation == SYS_SVC);
     assign scs_hardfault_set =
         ((core_state_q == CORE_READY) && instruction_valid &&
+         !debug_blocks_execution &&
          condition_passed &&
          (dec_illegal || dec_unpredictable || dec_unsupported ||
           (dec_system_operation == SYS_BKPT) ||
           (dec_system_operation == SYS_UDF))) ||
+        ppb_unprivileged_write_fault ||
         ((core_state_q == CORE_MEMORY ||
           core_state_q == CORE_MULTI_WAIT) && bus_error) ||
         (exception_return_request && !exception_return_valid) ||
         (load_exception_return_candidate &&
-         !load_exception_return_valid);
-    assign scs_cfsr_set = 32'b0;
+         !load_exception_return_valid) ||
+        mpu_instruction_fault || mpu_data_fault;
+    assign scs_cfsr_set = {
+        30'b0, mpu_data_fault, mpu_instruction_fault
+    };
     assign scs_hfsr_set = {30'b0, scs_hardfault_set, 1'b0};
 
     // ---------------------------------------------------------------------
@@ -1474,6 +1688,8 @@ module cortex_m3_core (
     wire scalar_memory_start =
         (core_state_q == CORE_READY) && instruction_valid &&
         !exception_select_valid && !exception_return_request &&
+        !debug_blocks_execution &&
+        !mpu_instruction_fault && !mpu_data_fault &&
         condition_passed && is_load_or_store &&
         !dec_is_dual && !dec_is_multiple && !is_ppb_address &&
         !(dec_is_exclusive && dec_is_store && !exclusive_monitor_match);
@@ -1481,11 +1697,13 @@ module cortex_m3_core (
     wire multi_memory_start =
         (core_state_q == CORE_MULTI_SCAN) &&
         multi_reglist_q[multi_index_q] &&
-        !bus_busy && !bus_done;
+        !bus_busy && !bus_done && !mpu_data_fault;
     wire dual_first_request =
-        (core_state_q == CORE_DUAL_FIRST) && !bus_busy && !bus_done;
+        (core_state_q == CORE_DUAL_FIRST) &&
+        !bus_busy && !bus_done && !mpu_data_fault;
     wire dual_second_request =
-        (core_state_q == CORE_DUAL_SECOND) && !bus_busy && !bus_done;
+        (core_state_q == CORE_DUAL_SECOND) &&
+        !bus_busy && !bus_done && !mpu_data_fault;
 
     wire boot_memory_request =
         (((boot_phase_q == BOOT_SP) || (boot_phase_q == BOOT_PC)) &&
@@ -1556,6 +1774,7 @@ module cortex_m3_core (
 
     assign fetch_redirect_valid =
         (boot_phase_q == BOOT_PC && bus_done && bus_read_data[0]) ||
+        debug_write_pc ||
         exception_vector_complete ||
         exception_unstack_complete ||
         ((boot_phase_q == BOOT_RUN) &&
@@ -1569,6 +1788,7 @@ module cortex_m3_core (
 
     assign fetch_redirect_addr =
         (boot_phase_q == BOOT_PC) ? {bus_read_data[31:1], 1'b0} :
+        debug_write_pc ? {debug_reg_write_data[31:1], 1'b0} :
         exception_vector_complete ? {bus_read_data[31:1], 1'b0} :
         exception_unstack_complete ? {exception_restore_pc_q[31:1], 1'b0} :
         ((core_state_q == CORE_MEMORY) && mem_branch_table_q)
@@ -1583,9 +1803,14 @@ module cortex_m3_core (
     assign instruction_accept =
         (core_state_q == CORE_READY) && instruction_valid &&
         (boot_phase_q == BOOT_RUN) &&
-        !exception_select_valid && !exception_return_request;
+        !exception_select_valid && !exception_return_request &&
+        !ppb_unprivileged_write_fault &&
+        debug_instruction_allowed &&
+        !mpu_instruction_fault && !mpu_data_fault;
 
-    assign instr_req = fetch_instr_req;
+    assign instr_req = fetch_instr_req &&
+                       !debug_halted_q && !debug_halt_pending_q &&
+                       !debug_step_waiting_q && !mpu_instruction_fault;
     assign instr_addr = fetch_instr_addr;
 
     assign sleep = sleep_q;
@@ -1595,6 +1820,7 @@ module cortex_m3_core (
     assign div_start =
         (core_state_q == CORE_READY) && instruction_valid &&
         !exception_select_valid && !exception_return_request &&
+        !debug_blocks_execution &&
         condition_passed && is_div_instruction;
 
     // ---------------------------------------------------------------------
@@ -1627,6 +1853,10 @@ module cortex_m3_core (
             sleep_q            <= 1'b0;
             fault_q            <= 1'b0;
             lockup_q           <= 1'b0;
+            debug_halted_q     <= 1'b0;
+            debug_halt_pending_q <= 1'b0;
+            debug_step_active_q <= 1'b0;
+            debug_step_waiting_q <= 1'b0;
             exclusive_valid_q  <= 1'b0;
             exclusive_address_q <= 32'b0;
             multi_reglist_q    <= 16'b0;
@@ -1662,6 +1892,53 @@ module cortex_m3_core (
             long_accumulate_q  <= 1'b0;
         end else begin
             event_q <= event_in | event_q;
+
+            // Debug state is entered and left only at instruction boundaries.
+            // A halt request that arrives during a multi-cycle transfer is
+            // remembered until the transfer returns to CORE_READY.
+            if (debug_resume_request) begin
+                debug_halted_q      <= 1'b0;
+                debug_halt_pending_q <= 1'b0;
+                debug_step_active_q <= 1'b0;
+                debug_step_waiting_q <= 1'b0;
+            end else if (debug_step_request && debug_halted_q) begin
+                debug_halted_q       <= 1'b0;
+                debug_halt_pending_q <= 1'b0;
+                debug_step_active_q  <= 1'b1;
+                debug_step_waiting_q <= 1'b0;
+            end else begin
+                if (debug_halt_request && !debug_halted_q &&
+                    !debug_step_active_q)
+                    debug_halt_pending_q <= 1'b1;
+
+                if (debug_step_active_q && instruction_accept) begin
+                    debug_step_active_q  <= 1'b0;
+                    debug_step_waiting_q <= 1'b1;
+                end else if (debug_step_waiting_q &&
+                             (core_state_q == CORE_READY)) begin
+                    debug_halted_q       <= 1'b1;
+                    debug_step_waiting_q <= 1'b0;
+                end
+
+                if (debug_halt_pending_q &&
+                    (core_state_q == CORE_READY)) begin
+                    debug_halted_q       <= 1'b1;
+                    debug_halt_pending_q <= 1'b0;
+                end
+            end
+
+            if (debug_write_pc)
+                architectural_pc_q <= {debug_reg_write_data[31:1], 1'b0};
+
+            if (debug_write_special) begin
+                control_q          <= debug_reg_write_data[31:24];
+                faultmask_q        <= {24'b0,
+                                       debug_reg_write_data[23:16]};
+                basepri_q          <= {24'b0,
+                                       debug_reg_write_data[15:8]};
+                primask_q          <= {24'b0,
+                                       debug_reg_write_data[7:0]};
+            end
 
             // Reset-vector boot uses the instruction port before normal fetch.
             case (boot_phase_q)
@@ -1699,8 +1976,14 @@ module cortex_m3_core (
                 CORE_READY: begin
                     if (!exception_select_valid &&
                         !(exception_return_request && exception_return_valid) &&
+                        !debug_blocks_execution &&
+                        !mpu_instruction_fault && !mpu_data_fault &&
                         instruction_valid && (boot_phase_q == BOOT_RUN)) begin
-                        if ((dec_illegal || dec_unpredictable ||
+                        if (ppb_unprivileged_write_fault) begin
+                            fault_q <= 1'b1;
+                            if (current_exception == 9'd3)
+                                lockup_q <= 1'b1;
+                        end else if ((dec_illegal || dec_unpredictable ||
                              dec_unsupported) &&
                             condition_passed) begin
                             fault_q      <= 1'b1;
@@ -1718,6 +2001,7 @@ module cortex_m3_core (
                             if (current_exception == 9'd3)
                                 lockup_q <= 1'b1;
                         end else if (condition_passed) begin
+                            fault_return_pc_q <= instruction_pc;
                             architectural_pc_q <= next_instruction_pc;
 
                             if (branch_redirect) begin
@@ -1840,11 +2124,17 @@ module cortex_m3_core (
 
                             // STREX with a failed monitor is an immediate
                             // instruction that reports failure in Rd.
+                        end else begin
+                            // A condition-failed instruction has no
+                            // architectural effect, but it still retires and
+                            // advances ITSTATE and the architectural PC.
+                            architectural_pc_q <= next_instruction_pc;
                         end
                     end
 
                     if (exception_select_valid &&
-                        (boot_phase_q == BOOT_RUN)) begin
+                        (boot_phase_q == BOOT_RUN) &&
+                        !debug_blocks_execution) begin
                         exception_number_q <= exception_select_number;
                         exception_priority_q <= exception_select_priority;
                         exception_frame_index_q <= 4'd0;
@@ -1931,6 +2221,9 @@ module cortex_m3_core (
                     if (bus_error) begin
                         fault_q      <= 1'b1;
                         core_state_q <= CORE_READY;
+                    end else if (mpu_data_fault) begin
+                        architectural_pc_q <= fault_return_pc_q;
+                        core_state_q <= CORE_READY;
                     end else if (bus_done) begin
                         core_state_q <= CORE_DUAL_SECOND;
                     end
@@ -1939,6 +2232,9 @@ module cortex_m3_core (
                 CORE_DUAL_SECOND: begin
                     if (bus_error) begin
                         fault_q      <= 1'b1;
+                        core_state_q <= CORE_READY;
+                    end else if (mpu_data_fault) begin
+                        architectural_pc_q <= fault_return_pc_q;
                         core_state_q <= CORE_READY;
                     end else if (bus_done) begin
                         core_state_q <= dual_writeback_q
@@ -1957,7 +2253,12 @@ module cortex_m3_core (
                         else
                             core_state_q <= CORE_READY;
                     end else if (multi_reglist_q[multi_index_q]) begin
-                        core_state_q <= CORE_MULTI_WAIT;
+                        if (mpu_data_fault) begin
+                            architectural_pc_q <= fault_return_pc_q;
+                            core_state_q <= CORE_READY;
+                        end else begin
+                            core_state_q <= CORE_MULTI_WAIT;
+                        end
                     end else begin
                         multi_index_q <= multi_index_q + 5'd1;
                     end

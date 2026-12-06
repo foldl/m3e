@@ -10,8 +10,9 @@ are:
 - `docs/Cortex-M3 Technical Reference Manual (r2p0).pdf`
 
 This stage excludes FPGA-specific timing closure, vendor primitives, pin
-constraints, bitstream generation, caches, ETM/ITM/TPIU, and JTAG/SWD debug
-logic. These are follow-on work.
+constraints, bitstream generation, trace, and a physical JTAG/SWD debug
+transport. These are follow-on work. The implemented M3E-2 extension adds
+caches, an MPU subset, halting debug, and an AXI4-Lite/APB SoC.
 
 ## Compatibility Target
 
@@ -28,10 +29,12 @@ The first release, called **M3E-1**, targets:
 - A simple ready/valid-style external instruction and data memory interface.
 - Little-endian code and data.
 
-Deliberate M3E-1 reductions, recorded in `docs/COMPATIBILITY.md`:
+Deliberate M3E-1 reductions retained by the M3E-2 subset, recorded in
+`docs/COMPATIBILITY.md`:
 
-- No MPU, cache, branch predictor, store buffer, or speculative fetch.
-- No debug halt, breakpoint, watchpoint, trace, or debug port.
+- No branch predictor, store buffer, or speculative fetch.
+- No associative caches, full MemManage delivery, trace, breakpoint/watchpoint
+  hardware, or physical debug transport.
 - No floating-point extension, DSP extension, or coprocessor execution.
 - Cycle timing is functional, not gate-for-gate identical to ARM r2p0.
 - The external bus may be Harvard or unified by wrapping the two ports.
@@ -198,7 +201,7 @@ M3E-1 is complete when:
 
 ## Current Status
 
-The baseline is integrated and simulation-tested:
+The M3E-2 baseline is integrated:
 
 - Phase 0 is complete.
 - Phase 1 is complete for the documented base decoder and scalar datapath.
@@ -207,10 +210,17 @@ The baseline is integrated and simulation-tested:
 - Phase 3 has reset, SVC, external IRQ, HardFault, stacking, unstacking,
   EXC_RETURN, NVIC, SysTick, and the SCS register subset working. Tail-chain
   optimization, late-arrival handling, interrupt-continuable LDM/STM, and
-  return through POP/LDR-to-PC remain follow-on work.
-- Phase 4 has directed leaf tests plus integrated ALU/memory/call/IT/exception
-  programs passing under Icarus Verilog.
+  return through POP-to-PC remain follow-on work.
+- Phase 4 has directed leaf tests plus integrated ALU/memory/call/IT/exception,
+  debug, MPU, cached AXI/APB, and shared-memory coherence programs.
+- M3E-2 adds 256-byte direct-mapped I/D caches, an eight-region PMSAv7 MPU
+  subset, halting debug/CoreDebug, and `cortex_m3_soc` with dual AXI4-Lite
+  masters plus external and debug APB ports.
 - Phase 5 remains intentionally deferred.
+
+Use `make test` for the complete regression and `make lint` for warning-enabled
+elaboration. Full supported/deferred details are maintained in
+`docs/COMPATIBILITY.md`.
 
 The exact implemented/deferred boundary is maintained in
 `docs/COMPATIBILITY.md`.

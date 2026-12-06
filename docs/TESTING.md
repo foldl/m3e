@@ -1,79 +1,112 @@
-# M3E-1 Simulation Guide
+# M3E-2 Simulation Guide
 
 ## Toolchain
 
-The repository is tested with Icarus Verilog 12 under Ubuntu/WSL:
+The repository is tested with Icarus Verilog 12 and `make` under
+Ubuntu/WSL/Linux:
 
 ```bash
 sudo apt-get update
-sudo apt-get install iverilog
+sudo apt-get install iverilog make
 ```
 
 No FPGA toolchain is required.
 
-## Test Commands
+## Commands
 
-Run the complete regression:
+Run the complete unit, smoke, and program regression:
 
 ```bash
-make test-regression
+make test
 ```
 
-Run only leaf-module tests:
+The component targets are:
 
 ```bash
 make test-unit
+make test-smoke
+make test-regression
 ```
 
-Run only the original bounded smoke simulation:
+`make test-unit` runs the directed leaf/subsystem tests. `make test-smoke`
+runs the bounded `tb_cortex_m3_core` smoke simulation. `make test-regression`
+runs the full `scripts/run_regression.sh` list, including the unit tests,
+program-level tests, debug/MPU tests, and the cached AXI/APB plus shared-memory
+coherence SoC programs.
+
+Run warning-enabled Icarus syntax and elaboration checks with:
 
 ```bash
-make test-smoke
+make lint
 ```
 
-`make test` runs the unit tests, smoke test, and program regression. Every
-runner exits non-zero if a simulator fails, an output contains X/Z where the
-test forbids it, or a test does not print its explicit `PASS:` marker.
+The lint target elaborates the collected RTL, then explicitly elaborates
+`cortex_m3_core` and `cortex_m3_soc`.
 
-## Memory Model
+On Windows without native Icarus, `.\scripts\run_tests.ps1` delegates to
+`make test` in Ubuntu WSL. With native `iverilog`/`vvp`, that helper currently
+runs the smoke simulation only.
 
-`sim/m3_memory_model.v` provides independent instruction and data ports with:
+## Memory and Bus Models
 
-- configurable wait states;
-- little-endian 32-bit aligned word reads;
-- byte-lane write strobes;
-- byte, halfword, and word transaction extraction;
-- optional injected failures;
-- byte-oriented hex images loaded with `$readmemh`.
+The testbenches use:
 
-The bus controller presents aligned word addresses with `data_wstrb` selecting
-the addressed byte lanes. A requester holds address, write data, and strobes
-stable until `ready` or `error`.
+- `sim/m3_memory_model.v`: independent ready/error instruction/data ports,
+  configurable wait states, little-endian byte lanes, injected errors, and a
+  warning-free loader for byte-per-line hex files with optional `@address`
+  directives;
+- `sim/m3_axi_memory_model.v`: AXI4-Lite memory with wait states and
+  byte-strobe writes, using the same hex-image loader;
+- `sim/m3_axi_shared_memory_model.v`: shared instruction/data AXI memory for
+  cache-coherence tests;
+- `sim/m3_apb_test_reg.v`: simple immediate-response APB register used by the
+  SoC integration test.
 
-## Regression Layers
+APB wait-state and `PREADY`/`PSLVERR` coverage is provided by the directed
+bridge test rather than by the SoC's one-register peripheral model.
 
-Leaf tests:
+The core-side memory contract holds request address, write data, and strobes
+stable until `ready` or `error`. AXI writes handshake AW and W independently
+and complete on B; AXI reads complete on R. APB requests remain stable through
+SETUP and ACCESS.
 
-- exhaustive 16-bit decoder walk and directed Thumb-2 decoding;
-- ALU arithmetic/flags/shift boundaries;
-- signed and unsigned multiply and iterative divide;
-- register file, banked SP, PSR, IT state, address unit, and bus controller;
-- NVIC, SysTick, SCB, and exception arbiter.
+## Unit Coverage
 
-Integrated programs:
+The `make test-unit` flow covers:
 
-- reset vector fetch and scalar arithmetic;
-- word memory and UMULL high/low writeback;
-- byte/halfword subword memory and register-offset LDRB;
-- Thumb-2 STR.W/LDR.W with negative pre-indexed writeback;
-- LDRD/STRD dual-word load and store;
-- BL/BX, PUSH/POP, and return-to-caller behavior;
-- IT/EQ and IT/NE conditional execution;
-- SVC stacking, vector fetch, handler execution, and EXC_RETURN;
-- exception return through LDR to PC;
-- external IRQ enable through the PPB, level assertion, and return;
-- HardFault entry from an undefined instruction;
-- LDREX/STREX success, monitor consumption, and failed-store status.
+- register file, PSR, IT state, address generation, fetch, bus controller,
+  decoder, ALU, multiplier, and divider;
+- NVIC, SysTick, SCB, exception arbiter, and SCS;
+- CoreDebug register/control unit;
+- instruction and data caches, including hit/miss, bypass, wait states,
+  invalidation, write-through, partial writes, and error propagation;
+- PMSAv7 MPU register/alias behavior, overlap priority, subregions, XN,
+  permissions, background access, and memory attributes;
+- AXI4-Lite and APB adapters, including wait/error behavior.
+
+## Integrated Program Coverage
+
+The regression includes the M3E-1 instruction and exception programs plus:
+
+- halting debug: DHCSR key handling, halt, architectural register read/write,
+  single-step, and resume;
+- MPU data fault, CFSR fault status, and HardFault entry;
+- cached AXI memory and external APB access in one SoC program;
+- shared instruction/data AXI memory with data-cache write-through and
+  instruction-cache invalidation for a self-modifying-code sequence;
+- existing reset, arithmetic, subword/Thumb-2 memory, LDRD/STRD, call-stack,
+  IT, SVC, IRQ, SysTick, exclusive, HardFault, and EXC_RETURN tests.
+
+The regression also selects the additional MPU verification benches:
+
+- `sim/tb_root_mpu_instr.v` with `tests/mpu_instr_fault.hex` verifies an
+  instruction-side XN violation, CFSR `IACCVIOL`, and HardFault entry;
+- `sim/tb_m3_soc_mpu_fault.v` verifies a rejected SoC data access sets backend
+  fault status and produces no AXI or APB transaction.
+
+The M3E-2 cache, debug, MPU, and SoC programs pass in the selected regression.
+The complete `make test` result spans the legacy programs as well, so use that
+target as the authoritative full-suite status.
 
 ## Debugging
 
@@ -82,6 +115,10 @@ Several program tests accept a `+TRACE` plusarg:
 ```bash
 vvp sim/out/tb_root_irq.vvp +TRACE
 ```
+
+CoreDebug accesses use the SoC debug APB port and the register offsets
+documented in [DEBUG_NOTES.md](DEBUG_NOTES.md). The SoC peripheral APB
+aperture used by integration tests is `0xE0040000-0xE00FFFFF`.
 
 The smoke test accepts:
 
@@ -93,12 +130,10 @@ The smoke test accepts:
 +FAIL_ON_LOCKUP=0|1
 ```
 
-Use `bash scripts/lint_rtl.sh` for a warning-enabled Icarus syntax and
-elaboration check.
-
 ## Coverage Limits
 
-The regression is deterministic and directed. It is not yet a randomized
-architectural reference-model comparison. See `COMPATIBILITY.md` for explicitly
-unsupported or non-optimized behaviors.
-
+The regression is deterministic and directed; it is not a randomized
+architectural reference-model comparison. It does not cover AXI bursts/IDs,
+multi-master cache coherence, a physical SWD/JTAG DAP, trace, breakpoints, or
+full MemManage exception delivery. See [COMPATIBILITY.md](COMPATIBILITY.md) for
+the complete supported/deferred boundary.

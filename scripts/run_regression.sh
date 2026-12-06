@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 
-# Full M3E-1 regression for the WSL/Linux Icarus Verilog environment.
+# Full M3E-1/M3E-2 regression for the WSL/Linux Icarus Verilog environment.
 # Run from any directory; paths are resolved relative to this script.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,11 +10,7 @@ cd "$repo_root"
 output_dir="${TMPDIR:-/tmp}/m3_regression"
 mkdir -p "$output_dir"
 
-rtl_sources=(
-    rtl/*.v
-    rtl/core/*.v
-    rtl/subsystem/*.v
-)
+mapfile -t rtl_sources < <(find rtl -type f -name '*.v' | sort)
 
 tests=(
     tb_m3_decoder
@@ -32,6 +28,12 @@ tests=(
     tb_m3_scb
     tb_m3_exception_arbiter
     tb_m3_scs
+    tb_m3_debug_unit
+    tb_m3_instruction_cache
+    tb_m3_data_cache
+    tb_m3_mpu
+    tb_m3_axi4lite_master
+    tb_m3_apb_bridge
     tb_root_basic
     tb_root_exception
     tb_root_irq
@@ -44,16 +46,36 @@ tests=(
     tb_root_exclusive
     tb_root_systick
     tb_root_exception_ldr
+    tb_root_debug
+    tb_root_mpu
+    tb_root_mpu_precision
+    tb_root_mpu_instr
+    tb_m3_soc
+    tb_m3_soc_mpu_fault
+    tb_m3_soc_coherence
     tb_m3_irq
     tb_cortex_m3_core
 )
 
+# Optional arguments select a subset of top-level tests.
+if [[ $# -gt 0 ]]; then
+    tests=("$@")
+fi
+
 failures=0
 
 for top in "${tests[@]}"; do
-    test_file="sim/${top}.v"
+    case "$top" in
+        tb_root_debug)
+            test_file="sim/debug/tb_root_debug.v"
+            ;;
+        *)
+            test_file="$(find sim -type f -name "${top}.v" -print -quit)"
+            ;;
+    esac
     if [[ ! -f "$test_file" ]]; then
-        echo "SKIP: $top (missing $test_file)"
+        echo "FAIL: $top (missing $test_file)"
+        failures=$((failures + 1))
         continue
     fi
 
@@ -61,7 +83,9 @@ for top in "${tests[@]}"; do
     compile_log="$output_dir/${top}.compile.log"
     if ! iverilog -g2005 -Wall -I rtl -I sim -s "$top" \
         -o "$output_dir/${top}.vvp" \
-        "${rtl_sources[@]}" sim/m3_memory_model.v "$test_file" \
+        "${rtl_sources[@]}" sim/m3_memory_model.v \
+        sim/m3_axi_memory_model.v sim/m3_axi_shared_memory_model.v \
+        sim/m3_apb_test_reg.v "$test_file" \
         2>"$compile_log"; then
         echo "FAIL: $top compile"
         cat "$compile_log"
@@ -81,6 +105,21 @@ for top in "${tests[@]}"; do
                 "+FAIL_ON_LOCKUP=1"
             )
             ;;
+        tb_m3_soc)
+            run_args=(
+                "+MEMFILE=tests/soc_cache_axi_apb.hex"
+            )
+            ;;
+        tb_m3_soc_mpu_fault)
+            run_args=(
+                "+MEMFILE=tests/mpu_fault.hex"
+            )
+            ;;
+        tb_m3_soc_coherence)
+            run_args=(
+                "+MEMFILE=tests/soc_cache_coherence.hex"
+            )
+            ;;
         *)
             run_args=()
             ;;
@@ -94,7 +133,9 @@ for top in "${tests[@]}"; do
     fi
     run_status=$?
     cat "$run_log"
-    if [[ "$run_status" -ne 0 ]] || ! grep -q "PASS:" "$run_log"; then
+    if [[ "$run_status" -ne 0 ]] ||
+       ! grep -q "PASS:" "$run_log" ||
+       grep -q "FAIL:" "$run_log"; then
         failures=$((failures + 1))
     fi
 done

@@ -43,6 +43,13 @@ module tb_root_exception;
         .data_error(data_error),
         .irq(irq),
         .event_in(event_in),
+        .debug_halt_request(1'b0),
+        .debug_resume_request(1'b0),
+        .debug_step_request(1'b0),
+        .debug_reg_access_valid(1'b0),
+        .debug_reg_access_write(1'b0),
+        .debug_reg_selector(7'b0),
+        .debug_reg_write_data(32'b0),
         .sleep(sleep),
         .lockup(lockup),
         .fault(fault)

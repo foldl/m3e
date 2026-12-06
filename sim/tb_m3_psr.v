@@ -16,6 +16,8 @@ module tb_m3_psr;
     reg         exception_return;
     reg  [31:0] returned_xpsr;
     reg         thumb_clear;
+    reg         debug_write;
+    reg  [31:0] debug_value;
 
     wire        flag_n;
     wire        flag_z;
@@ -45,6 +47,8 @@ module tb_m3_psr;
         .exception_return(exception_return),
         .returned_xpsr(returned_xpsr),
         .thumb_clear(thumb_clear),
+        .debug_write(debug_write),
+        .debug_value(debug_value),
         .flag_n(flag_n),
         .flag_z(flag_z),
         .flag_c(flag_c),
@@ -86,6 +90,8 @@ module tb_m3_psr;
         exception_return = 1'b0;
         returned_xpsr = 32'b0;
         thumb_clear = 1'b0;
+        debug_write = 1'b0;
+        debug_value = 32'b0;
         failures = 0;
 
         repeat (2) @(negedge clk);

@@ -28,8 +28,9 @@ run_test() {
         echo "FAIL: $top simulator exited unsuccessfully" >&2
         exit 1
     fi
-    if ! grep -q "PASS:" "$out_dir/$top.log"; then
-        echo "FAIL: $top did not report PASS" >&2
+    if ! grep -q "PASS:" "$out_dir/$top.log" ||
+       grep -q "FAIL:" "$out_dir/$top.log"; then
+        echo "FAIL: $top did not report a clean PASS" >&2
         exit 1
     fi
 }
@@ -65,6 +66,18 @@ run_test tb_m3_exception_arbiter \
 run_test tb_m3_scs \
     sim/tb_m3_scs.v rtl/subsystem/m3_scs.v \
     rtl/subsystem/m3_nvic.v rtl/subsystem/m3_systick.v
+run_test tb_m3_debug_unit \
+    sim/debug/tb_m3_debug_unit.v rtl/debug/m3_debug_unit.v
+run_test tb_m3_instruction_cache \
+    sim/cache/tb_m3_instruction_cache.v rtl/cache/m3_instruction_cache.v
+run_test tb_m3_data_cache \
+    sim/cache/tb_m3_data_cache.v rtl/cache/m3_data_cache.v
+run_test tb_m3_mpu \
+    sim/memory/tb_m3_mpu.v rtl/memory/m3_mpu.v
+run_test tb_m3_axi4lite_master \
+    sim/bus/tb_m3_axi4lite_master.v rtl/bus/m3_axi4lite_master.v
+run_test tb_m3_apb_bridge \
+    sim/bus/tb_m3_apb_bridge.v rtl/bus/m3_apb_bridge.v
 
 echo
 echo "PASS: all available M3E unit tests"
