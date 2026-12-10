@@ -37,6 +37,8 @@ tests=(
     tb_m3_axi4_burst_master
     tb_m3_apb_burst_adapter
     tb_m3_axi4_register_slave
+    tb_m3_ahb_lite_bus
+    tb_m3_ahb_peripherals
     tb_m3_uart
     tb_m3_qspi
     tb_m3_gpio

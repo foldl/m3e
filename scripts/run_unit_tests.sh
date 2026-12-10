@@ -88,6 +88,11 @@ run_test tb_m3_axi4_burst_master \
     sim/bus/tb_m3_axi4_burst_master.v \
     sim/m3_axi4_burst_memory_model.v \
     rtl/bus/m3_axi4_burst_master.v
+run_test tb_m3_ahb_lite_bus \
+    sim/bus/tb_m3_ahb_lite_bus.v \
+    rtl/bus/m3_ahb_lite_burst_master.v \
+    rtl/memory/m3_ahb_lite_dual_port_ram.v \
+    rtl/memory/m3_ahb_ram_storage_portable.v
 run_test tb_m3_fpb \
     sim/debug/tb_m3_fpb.v rtl/debug/m3_fpb.v
 run_test tb_m3_dwt \
@@ -108,6 +113,10 @@ run_test tb_m3_qspi \
 run_test tb_m3_gpio \
     sim/peripherals/tb_m3_gpio.v rtl/peripherals/m3_gpio.v \
     rtl/bus/m3_axi4_register_slave.v
+run_test tb_m3_ahb_peripherals \
+    sim/peripherals/tb_m3_ahb_peripherals.v \
+    rtl/peripherals/m3_qspi.v rtl/peripherals/m3_gpio.v \
+    rtl/bus/m3_ahb_lite_register_slave.v
 run_test tb_m3_axi_dual_port_ram \
     sim/tb_m3_axi_dual_port_ram.v \
     rtl/memory/m3_axi_dual_port_ram.v \

@@ -36,9 +36,10 @@ The current M3E-4 implementation includes:
   transfers
 - an AXI 32-pad GPIO controller with direction/output/input registers and
   atomic set, clear, toggle, and interrupt controls
-- `cortex_m3_soc`, with independent instruction/data AXI4 burst masters,
-  internal QSPI/GPIO/UART decode, external AXI/APB fallback apertures, a shared
-  legacy/external debug APB router, and physical SWD/JTAG pins
+- `cortex_m3_soc`, with selectable independent AHB-Lite or AXI4 instruction/data
+  burst masters, internal QSPI/GPIO/UART decode, external bus/APB fallback
+  apertures, a shared legacy/external debug APB router, and physical SWD/JTAG
+  pins
 
 The default memory map is part of the MPU contract even while the MPU is
 disabled: Code (`0x00000000-0x1FFFFFFF`) and `0x80000000-0x9FFFFFFF` are Normal
@@ -55,8 +56,8 @@ the current delivery record.
 
 The [Tang-20K project](synth/tang-20k/README.md) targets the Gowin
 `GW2A-LV18PG256C8/I7`. It uses a resource-reduced M3E profile with the CPU,
-NVIC, SysTick, AXI/APB fabric, UART, QSPI, and GPIO enabled. Caches, MPU, and
-debug/trace logic are omitted to fit the 20K device.
+NVIC, SysTick, AHB-Lite/APB fabric, UART, AHB QSPI, and AHB GPIO enabled.
+Caches, MPU, and debug/trace logic are omitted to fit the 20K device.
 
 The board runs at 27 MHz. Build the firmware through WSL:
 
@@ -156,13 +157,13 @@ failure. Direct commands for focused benches are listed in
 |---|---|
 | `docs/` | architecture, compatibility, subsystem contracts, plan, and test notes |
 | `rtl/cortex_m3_core.v` | reusable processor core with ready/error memory and debug/trace ports |
-| `rtl/cortex_m3_soc.v` | M3E-4 SoC wrapper with caches, MPU, debug, AXI/APB, peripherals, and SWJ-DP |
+| `rtl/cortex_m3_soc.v` | M3E-4 SoC wrapper with caches, MPU, debug, selectable AHB/AXI memory fabric, APB peripherals, and SWJ-DP |
 | `rtl/core/` | fetch, decode, datapath, register, and bus modules |
 | `rtl/subsystem/` | NVIC, SysTick, SCB, and exception support |
 | `rtl/cache/` | associative instruction and data caches |
 | `rtl/memory/` | PMSAv7 MPU and default memory attributes |
 | `rtl/debug/` | CoreDebug, DWT, FPB, trace, SWJ-DP, and MEM-AP |
-| `rtl/bus/` | full AXI4 burst, AXI4-Lite, and APB adapters |
+| `rtl/bus/` | AHB-Lite, full AXI4 burst, AXI4-Lite, and APB adapters |
 | `rtl/peripherals/` | FIFO UART, QSPI controller, and 32-pad GPIO |
 | `sdk/` | CMSIS-based C runtime, startup, linker script, and drivers |
 | `examples/` | Bare-metal applications built against the common SDK |

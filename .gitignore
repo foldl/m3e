@@ -18,3 +18,5 @@
 *.bit
 *.dcp
 .Xil/
+
+AGENTS.md

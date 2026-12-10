@@ -1,13 +1,15 @@
 `timescale 1ns/1ps
 
-// AXI4 single/dual/quad SPI controller with indirect byte FIFOs.
+// AHB-Lite/AXI4 single/dual/quad SPI controller with indirect byte FIFOs.
 //
 // COMMAND captures one complete transaction configuration and preloads a
 // private byte buffer from the TX FIFO before chip select is asserted. This
 // makes configuration and FIFO errors visible without a partial wire transfer.
 // The serial engine uses explicit setup, active-half, and idle-half states so
 // CLOCK_DIV is the number of system clocks in each SCLK half-period.
-module m3_qspi (
+module m3_qspi #(
+    parameter USE_AHB = 0
+) (
     input  wire        clk,
     input  wire        reset_n,
 
@@ -43,6 +45,18 @@ module m3_qspi (
     output wire        s_axi_rlast,
     output wire        s_axi_rvalid,
     input  wire        s_axi_rready,
+
+    input  wire [31:0] s_ahb_haddr,
+    input  wire [2:0]  s_ahb_hsize,
+    input  wire [1:0]  s_ahb_htrans,
+    input  wire        s_ahb_hwrite,
+    input  wire [3:0]  s_ahb_hprot,
+    input  wire [31:0] s_ahb_hwdata,
+    input  wire [3:0]  s_ahb_hstrb,
+    input  wire        s_ahb_hready,
+    output wire        s_ahb_hreadyout,
+    output wire        s_ahb_hresp,
+    output wire [31:0] s_ahb_hrdata,
 
     output wire        spi_sclk,
     output wire        spi_cs_n,
@@ -746,47 +760,91 @@ module m3_qspi (
         end
     end
 
-    m3_axi4_register_slave axi_register_slave (
-        .clk(clk),
-        .reset_n(reset_n),
-        .s_axi_awid(s_axi_awid),
-        .s_axi_awaddr(s_axi_awaddr),
-        .s_axi_awlen(s_axi_awlen),
-        .s_axi_awsize(s_axi_awsize),
-        .s_axi_awburst(s_axi_awburst),
-        .s_axi_awprot(s_axi_awprot),
-        .s_axi_awvalid(s_axi_awvalid),
-        .s_axi_awready(s_axi_awready),
-        .s_axi_wdata(s_axi_wdata),
-        .s_axi_wstrb(s_axi_wstrb),
-        .s_axi_wlast(s_axi_wlast),
-        .s_axi_wvalid(s_axi_wvalid),
-        .s_axi_wready(s_axi_wready),
-        .s_axi_bid(s_axi_bid),
-        .s_axi_bresp(s_axi_bresp),
-        .s_axi_bvalid(s_axi_bvalid),
-        .s_axi_bready(s_axi_bready),
-        .s_axi_arid(s_axi_arid),
-        .s_axi_araddr(s_axi_araddr),
-        .s_axi_arlen(s_axi_arlen),
-        .s_axi_arsize(s_axi_arsize),
-        .s_axi_arburst(s_axi_arburst),
-        .s_axi_arprot(s_axi_arprot),
-        .s_axi_arvalid(s_axi_arvalid),
-        .s_axi_arready(s_axi_arready),
-        .s_axi_rid(s_axi_rid),
-        .s_axi_rdata(s_axi_rdata),
-        .s_axi_rresp(s_axi_rresp),
-        .s_axi_rlast(s_axi_rlast),
-        .s_axi_rvalid(s_axi_rvalid),
-        .s_axi_rready(s_axi_rready),
-        .reg_req(reg_req),
-        .reg_we(reg_we),
-        .reg_addr(reg_addr),
-        .reg_wdata(reg_wdata),
-        .reg_wstrb(reg_wstrb),
-        .reg_rdata(reg_rdata),
-        .reg_ready(reg_ready),
-        .reg_error(reg_error)
-    );
+    generate
+        if (USE_AHB) begin : g_ahb_register_slave
+            m3_ahb_lite_register_slave ahb_register_slave (
+                .clk(clk),
+                .reset_n(reset_n),
+                .s_ahb_haddr(s_ahb_haddr),
+                .s_ahb_hsize(s_ahb_hsize),
+                .s_ahb_htrans(s_ahb_htrans),
+                .s_ahb_hwrite(s_ahb_hwrite),
+                .s_ahb_hprot(s_ahb_hprot),
+                .s_ahb_hwdata(s_ahb_hwdata),
+                .s_ahb_hstrb(s_ahb_hstrb),
+                .s_ahb_hready(s_ahb_hready),
+                .s_ahb_hreadyout(s_ahb_hreadyout),
+                .s_ahb_hresp(s_ahb_hresp),
+                .s_ahb_hrdata(s_ahb_hrdata),
+                .reg_req(reg_req),
+                .reg_we(reg_we),
+                .reg_addr(reg_addr),
+                .reg_wdata(reg_wdata),
+                .reg_wstrb(reg_wstrb),
+                .reg_rdata(reg_rdata),
+                .reg_ready(reg_ready),
+                .reg_error(reg_error)
+            );
+
+            assign s_axi_awready = 1'b0;
+            assign s_axi_wready  = 1'b0;
+            assign s_axi_bid     = 1'b0;
+            assign s_axi_bresp   = 2'b10;
+            assign s_axi_bvalid  = 1'b0;
+            assign s_axi_arready = 1'b0;
+            assign s_axi_rid     = 1'b0;
+            assign s_axi_rdata   = 32'b0;
+            assign s_axi_rresp   = 2'b10;
+            assign s_axi_rlast   = 1'b0;
+            assign s_axi_rvalid  = 1'b0;
+        end else begin : g_axi_register_slave
+            m3_axi4_register_slave axi_register_slave (
+                .clk(clk),
+                .reset_n(reset_n),
+                .s_axi_awid(s_axi_awid),
+                .s_axi_awaddr(s_axi_awaddr),
+                .s_axi_awlen(s_axi_awlen),
+                .s_axi_awsize(s_axi_awsize),
+                .s_axi_awburst(s_axi_awburst),
+                .s_axi_awprot(s_axi_awprot),
+                .s_axi_awvalid(s_axi_awvalid),
+                .s_axi_awready(s_axi_awready),
+                .s_axi_wdata(s_axi_wdata),
+                .s_axi_wstrb(s_axi_wstrb),
+                .s_axi_wlast(s_axi_wlast),
+                .s_axi_wvalid(s_axi_wvalid),
+                .s_axi_wready(s_axi_wready),
+                .s_axi_bid(s_axi_bid),
+                .s_axi_bresp(s_axi_bresp),
+                .s_axi_bvalid(s_axi_bvalid),
+                .s_axi_bready(s_axi_bready),
+                .s_axi_arid(s_axi_arid),
+                .s_axi_araddr(s_axi_araddr),
+                .s_axi_arlen(s_axi_arlen),
+                .s_axi_arsize(s_axi_arsize),
+                .s_axi_arburst(s_axi_arburst),
+                .s_axi_arprot(s_axi_arprot),
+                .s_axi_arvalid(s_axi_arvalid),
+                .s_axi_arready(s_axi_arready),
+                .s_axi_rid(s_axi_rid),
+                .s_axi_rdata(s_axi_rdata),
+                .s_axi_rresp(s_axi_rresp),
+                .s_axi_rlast(s_axi_rlast),
+                .s_axi_rvalid(s_axi_rvalid),
+                .s_axi_rready(s_axi_rready),
+                .reg_req(reg_req),
+                .reg_we(reg_we),
+                .reg_addr(reg_addr),
+                .reg_wdata(reg_wdata),
+                .reg_wstrb(reg_wstrb),
+                .reg_rdata(reg_rdata),
+                .reg_ready(reg_ready),
+                .reg_error(reg_error)
+            );
+
+            assign s_ahb_hreadyout = 1'b1;
+            assign s_ahb_hresp     = 1'b0;
+            assign s_ahb_hrdata    = 32'b0;
+        end
+    endgenerate
 endmodule

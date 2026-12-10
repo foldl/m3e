@@ -19,9 +19,8 @@
         <File path="../../rtl/core/m3_regfile.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/bus/m3_apb_bridge.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/bus/m3_apb_burst_adapter.v" type="file.verilog" enable="1"/>
-        <File path="../../rtl/bus/m3_axi4lite_master.v" type="file.verilog" enable="1"/>
-        <File path="../../rtl/bus/m3_axi4_burst_master.v" type="file.verilog" enable="1"/>
-        <File path="../../rtl/bus/m3_axi4_register_slave.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_ahb_lite_burst_master.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/bus/m3_ahb_lite_register_slave.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/cache/m3_data_cache.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/cache/m3_instruction_cache.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/debug/m3_debug_unit.v" type="file.verilog" enable="1"/>
@@ -40,8 +39,8 @@
         <File path="../../rtl/subsystem/m3_scb.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/subsystem/m3_scs.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/subsystem/m3_systick.v" type="file.verilog" enable="1"/>
-        <File path="../../rtl/memory/m3_axi_dual_port_ram.v" type="file.verilog" enable="1"/>
-        <File path="src/m3_axi_ram_storage_gowin.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/memory/m3_ahb_lite_dual_port_ram.v" type="file.verilog" enable="1"/>
+        <File path="src/m3_ahb_ram_storage_gowin.v" type="file.verilog" enable="1"/>
         <File path="src/m3e_top.v" type="file.verilog" enable="1"/>
         <File path="src/m3e.cst" type="file.cst" enable="1"/>
         <File path="src/m3e.sdc" type="file.sdc" enable="1"/>
