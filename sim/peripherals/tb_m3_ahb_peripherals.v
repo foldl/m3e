@@ -44,7 +44,7 @@ module tb_m3_ahb_peripherals;
     wire spi_cs_n;
     wire [3:0] spi_io_out;
     wire [3:0] spi_io_oe;
-    wire [3:0] spi_io_in = 4'b0;
+    reg [3:0] spi_io_in = 4'b0;
     wire qspi_irq;
 
     reg [31:0] gpio_pad_drive = 32'b0;
@@ -253,10 +253,6 @@ module tb_m3_ahb_peripherals;
             @(posedge clk);
             wait_cycles = wait_cycles + 1;
         end
-        if (cs_frames != 1 || sclk_edges < 8)
-            $display("FAIL: QSPI AHB transaction did not serialize: cs=%0d sclk=%0d",
-                     cs_frames, sclk_edges);
-
         wait_cycles = 0;
         qspi_access(1'b0, REG_STATUS, 32'b0, value, response);
         while (((value & 32'h0000_0002) == 0) && wait_cycles < 100) begin
@@ -266,6 +262,48 @@ module tb_m3_ahb_peripherals;
         end
         if (response || ((value & 32'h3) !== 32'h2))
             $display("FAIL: QSPI AHB DONE status=%08h error=%b",
+                     value, response);
+        if (cs_frames != 1 || sclk_edges < 8)
+            $display("FAIL: QSPI AHB transaction did not serialize: cs=%0d sclk=%0d",
+                     cs_frames, sclk_edges);
+
+        // Standard 4-wire SPI mode: IO0 is MOSI and IO1 is MISO. Holding
+        // MISO high for one byte proves that RX samples lane 1 rather than the
+        // lane used by the single-wire QSPI mode.
+        spi_io_in[1] = 1'b1;
+        qspi_access(1'b1, REG_STATUS,
+                    32'h0000_0042, value, response);
+        qspi_access(1'b1, REG_CONTROL,
+                    32'h0102_0001, value, response);
+        qspi_access(1'b1, REG_TX_DATA,
+                    32'h0000_00A5, value, response);
+        qspi_access(1'b1, REG_ADDRESS,
+                    32'h0000_0000, value, response);
+        qspi_access(1'b1, REG_LENGTH,
+                    32'h0000_0001, value, response);
+        qspi_access(1'b1, REG_COMMAND,
+                    32'h0000_9F03, value, response);
+        if (response)
+            $display("FAIL: 4-wire SPI COMMAND returned ERROR");
+
+        wait_cycles = 0;
+        while (cs_frames < 2 && wait_cycles < 100) begin
+            @(posedge clk);
+            wait_cycles = wait_cycles + 1;
+        end
+        if (cs_frames != 2)
+            $display("FAIL: 4-wire SPI did not launch a second frame");
+
+        wait_cycles = 0;
+        qspi_access(1'b0, REG_STATUS, 32'b0, value, response);
+        while (((value & 32'h0000_0002) == 0) && wait_cycles < 100) begin
+            repeat (2) @(posedge clk);
+            qspi_access(1'b0, REG_STATUS, 32'b0, value, response);
+            wait_cycles = wait_cycles + 1;
+        end
+        qspi_access(1'b0, 32'h01C, 32'b0, value, response);
+        if (response || ((value & 32'hFF) !== 32'hFF))
+            $display("FAIL: 4-wire SPI MISO RX=%08h error=%b",
                      value, response);
 
         gpio_drive_enable = 1'b0;

@@ -77,7 +77,7 @@ RTL and directed or integrated verification exist.
 | FPB | Supported: four version-2 comparators, halfword-granular breakpoints, FP_CTRL key/control, and word-granular Code-to-SRAM remap |
 | Core trace | Supported: four-entry compact event queue for retire, exception entry/exit, watchpoint, FPB, and DWT events, exposed on SoC `trace_*` pins and gated by `DEMCR.TRCENA` |
 | Vector catch | Supported: HardFault, MemManage, and core reset-catch matching from `DEMCR`; halting requires `DHCSR.C_DEBUGEN` |
-| Physical debug transport | Supported subset: SWD and JTAG SWJ-DP with DPIDR/ABORT/CTRL-STAT/SELECT/RDBUFF, one word-only MEM-AP with CSW/TAR/DRW, and an APB master routed to CoreDebug, DWT/FPB, and SCS |
+| Physical debug transport | Supported subset: SWD and JTAG SWJ-DP with DPIDR/ABORT/CTRL-STAT/SELECT/RDBUFF, one word-only MEM-AP with IDR/CSW/TAR/DRW, and an APB master routed to CoreDebug, DWT/FPB, and SCS |
 | DebugMonitor exception delivery | Not implemented; `DEMCR.MON_EN` and monitor controls are exposed but do not create a Monitor exception |
 | Integrated reset catch | Core logic is present, but `cortex_m3_soc` resets CoreDebug and the core together; integrated use needs retained debug controls across reset |
 | Commercial ETM/ITM/TPIU | Not implemented; the trace interface is an educational event stream |
@@ -93,7 +93,7 @@ RTL and directed or integrated verification exist.
 | APB peripherals | Supported through one APB burst adapter/master; the UART is internal at `0xE0041000-0xE0041FFF`, and other aperture addresses remain external |
 | AXI peripherals | Supported: internal QSPI at `0x40000000-0x40000FFF` and GPIO at `0x40001000-0x40001FFF` use single-beat full AXI4 register accesses |
 | UART | Supported: APB slave, independent 16-byte TX/RX FIFOs, 8N1 framing, integer system-clock baud divisor, error status, and interrupt output |
-| QSPI | Supported: indirect FIFO transactions, SPI mode 0-3, integer clock divider, single/dual/quad command/address/data lanes, dummy cycles, and interrupt output |
+| QSPI/SPI | Supported: indirect FIFO transactions, SPI mode 0-3, standard 4-wire MOSI/MISO mode, integer clock divider, single/dual/quad command/address/data lanes, dummy cycles, and interrupt output |
 | GPIO | Supported: 32 bidirectional pads, direction/output/input registers, atomic set/clear/toggle aliases, edge interrupt enables, and interrupt output |
 | Debug APB | Supported: legacy `dbg_*` and SWJ-DP/MEM-AP share an arbitrated debug router; CoreDebug, DWT/FPB, and SCS are routed by normalized address, with DAP priority |
 
@@ -147,12 +147,12 @@ RTL and directed or integrated verification exist.
   implement execute-in-place memory-mapped flash reads or external DMA.
 - GPIO edge detection uses the raw pad input. Physical pad synchronizers,
   debounce filters, and glitch filters are board-integration responsibilities.
-- The DAP implements DP bank zero and one word-only APB MEM-AP. It has no ROM
-  table, AP banking beyond zero, AP `IDR` via bank `F`, byte/halfword transfers,
-  packed transfers, HABORT sideband, or physical two-/four-wire pin switching.
-- SWD/JTAG APB access reaches CoreDebug, the DWT/FPB system-debug PPB window,
-  and SCS/MPU. It does not provide a general system-memory AP or an AP window
-  outside the documented PPB apertures.
+- The DAP implements DP bank zero, a word-only memory AP, AP `IDR`/`CFG`/`BASE`,
+  and banked data registers `BD0`-`BD3`. It does not implement byte/halfword
+  transfers, packed bursts, HABORT sideband, or physical two-/four-wire pin
+  switching.
+- The AP reaches CoreDebug, DWT/FPB, SCS/MPU, RAM, and internal AHB peripherals.
+  An APB-to-AHB-Lite bridge arbitrates debug accesses with the CPU data master.
 - DebugMonitor exception delivery, commercial ETM/ITM/TPIU, and full
   multi-counter DWT behavior remain absent.
 - FPGA synthesis, timing closure, vendor I/O pads, and board download are

@@ -432,6 +432,8 @@ module tb_m3_soc;
         reg [2:0] ack;
         integer spin;
         begin
+            swd_line_reset_no_delimiter;
+            swd_jtag_to_swd;
             swd_line_reset;
             swd_dp_read(2'd0, value, ack);
             if (ack !== 3'b001 || value !== 32'h2BA0_1477) begin
@@ -635,7 +637,8 @@ module tb_m3_soc;
                          dut.cpu.boot_phase_q,
                          dut.core_data_req, dut.core_data_addr, dut.core_data_we,
                          dut.g_data_cache.data_cache.state_q, dut.data_burst_req,
-                         dut.data_burst_addr, dut.data_axi.state_q,
+                         dut.data_burst_addr,
+                         dut.g_data_axi_master.data_axi.state_q,
                          d_awvalid, d_awready, d_wvalid, d_wready,
                          d_bvalid, d_bready,
                          dut.cpu.fetch_unit.state_q,

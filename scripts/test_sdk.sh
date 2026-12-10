@@ -20,8 +20,8 @@ make -C sdk clean \
 make -C sdk \
     "CMSIS_DIR=$CMSIS_DIR" \
     "BUILD_DIR=$build_dir" \
-    "SYSCLK_HZ=27000000UL" \
+    "SYSCLK_HZ=13500000UL" \
     "FIRMWARE_HEX=$firmware_hex" \
     "FIRMWARE_BYTES_HEX=$firmware_bytes_hex"
 
-MEMFILE="$firmware_bytes_hex" bash scripts/run_tang_sim.sh
+MEMFILE="$firmware_hex" bash scripts/run_tang_sim.sh

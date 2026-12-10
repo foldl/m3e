@@ -164,11 +164,14 @@ The `make test-unit` flow covers:
 - full AXI4 single-beat register-slave conversion, AW/W ordering, reads, and
   protocol-error responses;
 - UART APB, FIFO, serial framing, loopback, error, and interrupt behavior;
-- QSPI clock modes, lane widths, command sequencing, FIFOs, and interrupts;
+- QSPI/4-wire SPI clock modes, lane widths, command sequencing, FIFOs, and
+  interrupts;
 - GPIO pad direction, atomic aliases, write strobes, edge status, and
   interrupts;
 - DWT, FPB, trace queue, and system-debug register integration; and
 - SWD/JTAG SWJ-DP framing, DP/AP accesses, APB waits/errors, and sticky status.
+- SWD synchronization stress plus hard-coded raw request vectors for DPIDR,
+  CTRL/STAT, SELECT, and AP DRW read/write parity and direction.
 
 ## Integrated Program Coverage
 

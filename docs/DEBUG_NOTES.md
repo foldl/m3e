@@ -105,10 +105,11 @@ The core handles these Private Peripheral Bus accesses internally:
 These accesses do not appear on the external data port. DWT/FPB traffic uses
 the same strobes and held-request timing as the internal SCS path.
 
-The physical DAP APB path reaches the CoreDebug subset, the DWT/FPB
-system-debug window, and SCS/MPU. It does not provide a general system-memory
-AP or an access path outside those PPB apertures. `sim/tb_m3_soc.v` verifies
-SWD CoreDebug halt/resume, FPB register access, and SCS CPUID access.
+The physical DAP reaches the CoreDebug subset, the DWT/FPB system-debug
+window, SCS/MPU, RAM, and internal AHB peripherals. Its APB-to-AHB-Lite bridge
+arbitrates against the CPU data master. `sim/tb_m3_soc.v` verifies SWD CoreDebug
+halt/resume, FPB register access, and SCS CPUID access; the DAP unit benches
+also cover the AHB bridge and AP discovery registers.
 
 ## FPB Fetch Integration
 

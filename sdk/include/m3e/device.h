@@ -44,10 +44,11 @@ typedef enum {
 #include <core_cm3.h>
 
 #ifndef M3E_SYSCLK_HZ
-#define M3E_SYSCLK_HZ 27000000UL
+#define M3E_SYSCLK_HZ 13500000UL
 #endif
 
 #define M3E_UART0_BASE 0xE0041000UL
+#define M3E_QSPI0_BASE 0x40000000UL
 
 typedef struct {
     volatile uint32_t DATA;
@@ -59,5 +60,20 @@ typedef struct {
 } M3E_UART_TypeDef;
 
 #define M3E_UART0 ((M3E_UART_TypeDef *)M3E_UART0_BASE)
+
+typedef struct {
+    volatile uint32_t CONTROL;
+    volatile uint32_t STATUS;
+    volatile uint32_t CLOCK_DIV;
+    volatile uint32_t COMMAND;
+    volatile uint32_t ADDRESS;
+    volatile uint32_t LENGTH;
+    volatile uint32_t TX_DATA;
+    volatile uint32_t RX_DATA;
+    volatile uint32_t IRQ_ENABLE;
+    volatile uint32_t IRQ_STATUS;
+} M3E_QSPI_TypeDef;
+
+#define M3E_SPI0 ((M3E_QSPI_TypeDef *)M3E_QSPI0_BASE)
 
 #endif

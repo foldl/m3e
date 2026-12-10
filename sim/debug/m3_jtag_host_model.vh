@@ -2,7 +2,11 @@
 //
 // The including testbench provides tck, tms, tdi, and tdo.
 
+`ifdef SWD_HARDWARE_TIMING
+localparam integer JTAG_HALF_PERIOD = 5000;
+`else
 localparam integer JTAG_HALF_PERIOD = 40;
+`endif
 
 task jtag_cycle;
     input  host_tms;

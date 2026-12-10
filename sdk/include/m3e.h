@@ -3,6 +3,7 @@
 
 #include "m3e/device.h"
 #include "m3e/system.h"
+#include "m3e/spi.h"
 #include "m3e/uart.h"
 
 #endif

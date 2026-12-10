@@ -19,6 +19,7 @@ module m3_mem_ap #(
     // Access-port request. A request is issued as a one-cycle pulse.
     input  wire        access_req,
     input  wire        access_write,
+    input  wire [3:0]  access_bank,
     input  wire [1:0]  access_addr,
     input  wire [31:0] access_wdata,
     output reg  [31:0] access_rdata,
@@ -50,9 +51,13 @@ module m3_mem_ap #(
     localparam [1:0] AP_CSW = 2'b00;
     localparam [1:0] AP_TAR = 2'b01;
     localparam [1:0] AP_DRW = 2'b11;
+    localparam [3:0] AP_BANK0 = 4'd0;
+    localparam [3:0] AP_BANK1 = 4'd1;
 
     reg [1:0] apb_state_q;
     reg       apb_write_q;
+    reg       apb_banked_q;
+    reg [1:0] apb_access_addr_q;
     wire [31:0] csw_read_value = {
         csw_q[31:8],
         access_busy,
@@ -81,10 +86,12 @@ module m3_mem_ap #(
             access_error          <= 1'b0;
             access_response_addr  <= 2'b0;
             access_fault_pulse    <= 1'b0;
-            csw_q                 <= 32'h0000_0002;
+            csw_q                 <= 32'h2000_0042;
             tar_q                 <= 32'b0;
             apb_state_q           <= APB_IDLE;
             apb_write_q           <= 1'b0;
+            apb_banked_q          <= 1'b0;
+            apb_access_addr_q     <= 2'b0;
             m_apb_psel            <= 1'b0;
             m_apb_penable         <= 1'b0;
             m_apb_pwrite          <= 1'b0;
@@ -105,7 +112,29 @@ module m3_mem_ap #(
                     m_apb_pstrb   <= 4'b0;
 
                     if (access_req) begin
-                        case (access_addr)
+                        if (access_bank == AP_BANK1) begin
+                            apb_write_q  <= access_write;
+                            apb_banked_q <= 1'b1;
+                            apb_access_addr_q <= access_addr;
+                            m_apb_pwrite <= access_write;
+                            m_apb_paddr  <=
+                                {tar_q[31:4], access_addr, 2'b00};
+                            m_apb_pwdata <= access_wdata;
+                            m_apb_pstrb  <= access_write ? 4'hF : 4'b0;
+                            m_apb_psel   <= 1'b1;
+                            m_apb_penable <= 1'b0;
+                            apb_state_q  <= APB_SETUP;
+                        end else if (access_bank != AP_BANK0) begin
+                            if (!access_write &&
+                                !access_response_valid) begin
+                                access_rdata          <= 32'b0;
+                                access_error          <= 1'b1;
+                                access_response_addr  <= access_addr;
+                                access_response_valid <= 1'b1;
+                            end else if (access_write) begin
+                                access_fault_pulse <= 1'b1;
+                            end
+                        end else case (access_addr)
                             AP_CSW: begin
                                 if (access_write) begin
                                     // SIZE is fixed at word and AddrInc is the
@@ -134,6 +163,8 @@ module m3_mem_ap #(
 
                             AP_DRW: begin
                                 apb_write_q   <= access_write;
+                                apb_banked_q  <= 1'b0;
+                                apb_access_addr_q <= AP_DRW;
                                 m_apb_pwrite  <= access_write;
                                 m_apb_paddr   <= tar_q;
                                 m_apb_pwdata  <= access_wdata;
@@ -179,18 +210,19 @@ module m3_mem_ap #(
                             else begin
                                 access_rdata          <= m_apb_prdata;
                                 access_error          <= 1'b1;
-                                access_response_addr  <= AP_DRW;
+                                access_response_addr  <= apb_access_addr_q;
                                 access_response_valid <= 1'b1;
                             end
                         end else begin
                             if (!apb_write_q) begin
                                 access_rdata          <= m_apb_prdata;
                                 access_error          <= 1'b0;
-                                access_response_addr  <= AP_DRW;
+                                access_response_addr  <= apb_access_addr_q;
                                 access_response_valid <= 1'b1;
                             end
 
-                            if (csw_q[5:4] != 2'b00)
+                            if (!apb_banked_q &&
+                                (csw_q[5:4] != 2'b00))
                                 tar_q <= incremented_tar(tar_q);
                         end
                     end

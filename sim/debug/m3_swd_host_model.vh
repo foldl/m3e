@@ -2,13 +2,31 @@
 //
 // The including testbench provides swclk, swdio, swdio_oe, and swdio_drive.
 
+`ifdef SWD_HARDWARE_TIMING
+localparam integer SWD_HALF_PERIOD = 5000;
+localparam integer SWD_DATA_SETUP = 200;
+`else
 localparam integer SWD_HALF_PERIOD = 80;
+localparam integer SWD_DATA_SETUP = 20;
+`endif
 
 task swd_cycle;
     input       host_drive;
     input       host_value;
     output      sampled_value;
     begin
+`ifdef SWD_LATE_DATA
+        swclk = 1'b0;
+        #(SWD_HALF_PERIOD - SWD_DATA_SETUP);
+        swdio_oe = host_drive;
+        swdio_drive = host_value;
+        #(SWD_DATA_SETUP);
+        swclk = 1'b1;
+        #(SWD_HALF_PERIOD);
+        sampled_value = swdio;
+        swclk = 1'b0;
+        #(SWD_HALF_PERIOD);
+`else
         swdio_oe = host_drive;
         swdio_drive = host_value;
         #(SWD_HALF_PERIOD);
@@ -17,6 +35,7 @@ task swd_cycle;
         sampled_value = swdio;
         swclk = 1'b0;
         #(SWD_HALF_PERIOD);
+`endif
     end
 endtask
 
@@ -30,13 +49,40 @@ task swd_idle;
     end
 endtask
 
-task swd_line_reset;
+task swd_line_reset_cycles;
+    input integer cycles;
     integer index;
     reg sampled_value;
     begin
-        for (index = 0; index < 55; index = index + 1)
+        for (index = 0; index < cycles; index = index + 1)
             swd_cycle(1'b1, 1'b1, sampled_value);
+    end
+endtask
+
+task swd_line_reset_no_delimiter;
+    begin
+        swd_line_reset_cycles(50);
+    end
+endtask
+
+task swd_line_reset;
+    reg sampled_value;
+    begin
+        swd_line_reset_no_delimiter;
+        // SWD requires a low delimiter after the reset-high run before a
+        // request whose first bit is high.
         swd_cycle(1'b1, 1'b0, sampled_value);
+    end
+endtask
+
+task swd_jtag_to_swd;
+    integer index;
+    reg sampled_value;
+    reg [15:0] sequence;
+    begin
+        sequence = 16'hE79E;
+        for (index = 0; index < 16; index = index + 1)
+            swd_cycle(1'b1, sequence[index], sampled_value);
     end
 endtask
 
@@ -57,10 +103,10 @@ task swd_transfer;
     begin
         request[0] = 1'b1;
         request[1] = ap_access;
-        request[2] = is_write;
+        request[2] = ~is_write;
         request[3] = address[0];
         request[4] = address[1];
-        request[5] = ^{ap_access, is_write, address[0], address[1]};
+        request[5] = ^{ap_access, ~is_write, address[0], address[1]};
         request[6] = 1'b0;
         request[7] = 1'b1;
         if (corrupt_request_parity)
@@ -69,7 +115,8 @@ task swd_transfer;
         for (bit_index = 0; bit_index < 8; bit_index = bit_index + 1)
             swd_cycle(1'b1, request[bit_index], sampled_value);
 
-        // Release SWDIO and sample the target-directed ACK phase.
+        // Release SWDIO for the one-cycle turnaround, then sample ACK.
+        swd_cycle(1'b0, 1'b0, sampled_value);
         for (bit_index = 0; bit_index < 3; bit_index = bit_index + 1) begin
             swd_cycle(1'b0, 1'b0, sampled_value);
             ack[bit_index] = sampled_value;
@@ -79,6 +126,9 @@ task swd_transfer;
         parity_ok = 1'b1;
         if (ack == 3'b001) begin
             if (is_write) begin
+                // CMSIS-DAP inserts one turnaround cycle after ACK before
+                // driving WDATA.
+                swd_cycle(1'b0, 1'b0, sampled_value);
                 for (bit_index = 0; bit_index < 32;
                      bit_index = bit_index + 1)
                     swd_cycle(1'b1, write_data[bit_index], sampled_value);
@@ -93,13 +143,14 @@ task swd_transfer;
                 swd_cycle(1'b0, 1'b0, received_parity);
                 read_data = shifted_data;
                 parity_ok = (^{shifted_data, received_parity} == 1'b0);
+                // CMSIS-DAP releases SWDIO for a turnaround after read data.
+                swd_cycle(1'b0, 1'b0, sampled_value);
             end
-            // WDATA needs one edge to commit, and a completed read needs one
-            // edge to release the bidirectional pin.
-            swd_cycle(1'b1, 1'b0, sampled_value);
+            swd_idle(2);
         end else begin
             // Leave ACK state and return to idle. WAIT/FAULT sends no data.
-            swd_cycle(1'b1, 1'b0, sampled_value);
+            swd_cycle(1'b0, 1'b0, sampled_value);
+            swd_idle(2);
         end
     end
 endtask

@@ -166,7 +166,8 @@ module m3_ahb_lite_burst_master #(
                             wait_for_req_low_q <= 1'b0;
                     end else if (burst_req) begin
                         if ((burst_len > 4'd3) ||
-                            (burst_addr[1:0] != 2'b00)) begin
+                            ((burst_len != 4'd0) &&
+                             (burst_addr[1:0] != 2'b00))) begin
                             burst_error <= 1'b1;
                             wait_for_req_low_q <= 1'b1;
                         end else begin

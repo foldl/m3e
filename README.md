@@ -31,9 +31,9 @@ The current M3E-4 implementation includes:
   debug APB to CoreDebug, DWT/FPB, and SCS
 - an APB UART with independent 16-byte TX/RX FIFOs, programmable baud divisor,
   framing/overrun status, serial pins, and an interrupt output
-- an AXI QSPI controller with mode 0-3, programmable clocking, single/dual/quad
-  lanes, command/address/dummy/data sequencing, and FIFO-backed indirect
-  transfers
+- an AHB/AXI QSPI controller with mode 0-3, programmable clocking,
+  single/dual/quad lanes, standard 4-wire MOSI/MISO mode, and FIFO-backed
+  indirect transfers
 - an AXI 32-pad GPIO controller with direction/output/input registers and
   atomic set, clear, toggle, and interrupt controls
 - `cortex_m3_soc`, with selectable independent AHB-Lite or AXI4 instruction/data
@@ -56,10 +56,12 @@ the current delivery record.
 
 The [Tang-20K project](synth/tang-20k/README.md) targets the Gowin
 `GW2A-LV18PG256C8/I7`. It uses a resource-reduced M3E profile with the CPU,
-NVIC, SysTick, AHB-Lite/APB fabric, UART, AHB QSPI, and AHB GPIO enabled.
-Caches, MPU, and debug/trace logic are omitted to fit the 20K device.
+NVIC, SysTick, AHB-Lite/APB fabric, UART, AHB QSPI/conventional SPI, AHB GPIO,
+CoreDebug, and physical SWD enabled. Caches and the MPU are omitted to fit the
+20K device.
 
-The board runs at 27 MHz. Build the firmware through WSL:
+The board oscillator runs at 27 MHz; a Gowin divide-by-two clock resource
+supplies the SoC and RAM at 13.5 MHz. Build the firmware through WSL:
 
 ```powershell
 $env:CMSIS_DIR = "<CMSIS>\Include"

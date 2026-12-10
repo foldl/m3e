@@ -2,8 +2,8 @@
 
 This Gowin project targets `GW2A-LV18PG256C8/I7` with a resource-reduced
 `cortex_m3_soc` profile. The CPU, NVIC, SysTick, AHB-Lite/APB fabric, UART,
-AHB QSPI, and AHB GPIO remain enabled. The MPU, instruction/data caches, and
-debug/trace logic are compiled out to fit the 20K device.
+AHB QSPI/SPI, AHB GPIO, CoreDebug, and SWD transport remain enabled. The MPU
+and instruction/data caches are compiled out to fit the 20K device.
 
 ## Memory and firmware
 
@@ -23,7 +23,8 @@ image, while `impl/firmware_bytes.hex` is the byte-oriented simulation image.
 The FPGA configuration initializes the RAM at power-up; the physical SWD
 MEM-AP in this design does not expose general system memory.
 
-At the board's 27 MHz clock, `BAUDDIV=234` produces approximately 115385 baud
+The 27 MHz oscillator feeds a Gowin `CLKDIV` configured for divide-by-two, so
+the SoC runs at 13.5 MHz. `BAUDDIV=117` produces approximately 115385 baud
 (+0.16% versus 115200). Rebuild after editing the C application. Set
 `CMSIS_DIR` to the CMSIS `Include` directory, then run:
 
@@ -57,11 +58,10 @@ The top-level RTL is `src/m3e_top.v`:
 |---|---|
 | `clk`, `reset_n` | System clock and active-low reset |
 | `uart_txd`, `uart_rxd` | 8N1 UART |
-| `qspi_sclk`, `qspi_cs_n`, `qspi_io[3:0]` | QSPI, suitable for an SD card |
+| `qspi_sclk`, `qspi_cs_n`, `qspi_io[3:0]` | Quad QSPI or conventional 4-wire SPI |
 | `gpio[31:0]` | 32 bidirectional GPIO pads |
-| `debug[7:0]` | CPU `program_counter[7:0]` for logic-analyzer probing |
-| `swclk`, `swdio` | Reserved; disabled in the reduced profile |
-| `tck`, `tms`, `tdi`, `tdo` | Reserved; disabled in the reduced profile |
+| `debug[7:0]` | DAP ACK/phase diagnostic bus for logic-analyzer probing |
+| `swclk`, `swdio` | Physical two-wire SWD debug |
 | `status_led[3:0]` | `{fault, lockup, core_halted, sleep}` |
 
 The UART, QSPI, and GPIO interrupt outputs feed external IRQs 0, 1, and 2.
@@ -73,11 +73,24 @@ Assigned board pins are:
 | `reset_n` | T5 |
 | `uart_txd` | M11 |
 | `uart_rxd` | T13 |
+| `qspi_sclk` | T6 |
+| `qspi_cs_n` | T7 |
+| `qspi_io[0]` / MOSI | P6 |
+| `qspi_io[1]` / MISO | R8 |
+| `qspi_io[2]` | P8 |
+| `qspi_io[3]` | T9 |
+| `swclk` | T8 |
+| `swdio` | P9 |
 | `status_led[3:0]` | N16, N14, L14, L16 (debug PC[3:0]) |
 | `debug[7:0]` | N8, N7, D11, B11, C12, A14, A15, E15 |
 
 `N9` is a configuration/SSPI pin. The build script enables
 `-use_sspi_as_gpio 1` so it can be used as `gpio[6]` after configuration.
+
+Every hardware build must retain a useful diagnostic assignment on
+`debug[7:0]`. The current DAP map is `debug[1:3] = ACK[0:2]` and
+`debug[5:7] = SWD phase[0:2]`. With the analyzer wiring in `AGENTS.md`, this
+keeps request and ACK state visible while `D0`/`D4` carry SWCLK/SWDIO.
 
 ## Build
 
@@ -87,6 +100,11 @@ Run from this directory:
 & "gw_sh.exe" synth.tcl
 ```
 
+Gowin 1.9.12.04 does not expose a configurable synthesis/place-and-route
+thread count in its Tcl command guide. Its synthesis engine performs internal
+parallel optimization, but the monolithic `run syn` / `run pnr` flow has no
+documented `-jobs` or thread-count option to tune.
+
 Program the generated bitstream into FPGA SRAM only, without modifying SPI
 flash:
 
@@ -95,22 +113,22 @@ flash:
     --device GW2A-18C --operation_index 2 --fsFile impl\pnr\m3e.fs
 ```
 
-The assigned board pins are declared in `src/m3e.cst`. The timing constraint
-in `src/m3e.sdc` assumes the Tang-20K 27 MHz oscillator.
+The assigned board pins are declared in `src/m3e.cst`. The timing constraints
+in `src/m3e.sdc` define both the 27 MHz board oscillator and the generated
+13.5 MHz system clock.
 
-With Gowin 1.9.12.04, the AHB build uses 11,385 LUTs, 680 ALUs, 3,229
-registers, and 16 of 46 BSRAM blocks. Synthesis, placement, routing, and
-bitstream generation complete successfully. The current placed design reports
-an actual Fmax of 22.881 MHz against the board's 27 MHz constraint, with
-`-6.667 ns` worst setup slack. The limiting path is inside the cacheless CPU
-fetch/decode datapath, not the AHB bus; timing closure remains outstanding.
+With Gowin 1.9.12.04, the AHB/SPI/SWD build uses 15,117 logic cells
+(14,090 LUTs and 979 ALUs), 4,615 registers, and 16 of 46 BSRAM blocks.
+Synthesis, placement, routing, and bitstream generation complete without
+warnings. The generated 13.5 MHz system clock has zero setup/hold violations
+and reports an Fmax of 14.061 MHz.
 
 The reduced feature set is selected in `src/m3e_top.v`:
 
 ```systemverilog
 cortex_m3_soc #(
     .ENABLE_MPU(1'b0),
-    .ENABLE_DEBUG(1'b0),
+    .ENABLE_DEBUG(1'b1),
     .ENABLE_CACHES(1'b0),
     .USE_AHB(1'b1)
 ) soc (...);
@@ -119,6 +137,15 @@ cortex_m3_soc #(
 The AHB profile retains APB only for the UART and external non-cacheable
 fallback. QSPI and GPIO are decoded as internal AHB slaves, and the cacheless
 CPU path reaches them directly rather than tunneling through APB.
+
+`CONTROL.SPI_4WIRE=1` selects conventional SPI on the same six-pin header:
+P6 is MOSI, R8 is MISO, T6 is SCLK, and T7 is CS_n. The SDK exposes this mode
+through `m3e/spi.h`. SWD uses T8/P9 and exposes the educational SWJ-DP and
+MEM-AP debug path to CoreDebug and SCS.
+
+The SWD pins are in bank 3, whose board `VCCO3` rail is 3.3 V. The SWD pins are
+therefore constrained as `LVCMOS33`; a normal 3.3 V-referenced CMSIS-DAP probe
+can be connected directly.
 
 Run the focused Thumb-2 UART SoC simulation from WSL:
 

@@ -43,14 +43,14 @@ set_option -output_base_name m3e
 set_option -rw_check_on_ram 0
 set_option -use_sspi_as_gpio 1
 
-run syn
-
 # GowinSynthesis infers read-before-write (WRITE_MODE0=2'b10) for this
 # true-dual-port RAM even though the controller never reads and writes in the
 # same cycle. GW2A placement rejects that mode. Rewrite the inferred primitive
 # parameter to normal write mode (2'b00), then run place and route on the
 # validated netlist.
 set netlist_file "impl/gwsynthesis/m3e.vg"
+run syn
+
 set netlist_read [open $netlist_file r]
 set netlist_text [read $netlist_read]
 close $netlist_read

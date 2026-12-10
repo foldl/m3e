@@ -6,11 +6,11 @@
 // 16-bit instructions. The test reconstructs the serial UART stream and
 // requires the exact "Hello world" payload.
 module tb_tang_m3_soc_thumb2_uart #(
-    parameter integer ENABLE_DEBUG = 0,
+    parameter integer ENABLE_DEBUG = 1,
     parameter integer ENABLE_CACHES = 0,
     parameter MEMFILE = "",
     parameter real CLOCK_HALF_NS = 5.0,
-    parameter integer UART_BIT_NS = 2340
+    parameter integer UART_BIT_NS = 1170
 );
     reg clk = 1'b0;
     reg reset_n = 1'b0;
@@ -168,8 +168,8 @@ module tb_tang_m3_soc_thumb2_uart #(
     );
 
     m3_ahb_lite_dual_port_ram #(
-        .FIRMWARE_HEX(MEMFILE),
-        .RAM_BYTES(32768)
+        .RAM_BYTES(32768),
+        .LOAD_FIRMWARE(0)
     ) memory (
         .clk(clk),
         .reset_n(reset_n),
@@ -199,6 +199,13 @@ module tb_tang_m3_soc_thumb2_uart #(
 
     assign i_hready = i_hreadyout;
     assign d_hready = d_hreadyout;
+
+    reg [1023:0] memory_image_path;
+    initial begin
+        if (!$value$plusargs("MEMFILE=%s", memory_image_path))
+            memory_image_path = "firmware.hex";
+        $readmemh(memory_image_path, memory.storage.mem_q);
+    end
 
     m3_apb_test_reg external_apb (
         .clk(clk),

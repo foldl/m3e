@@ -16,6 +16,11 @@ QSPI at `0x40000000-0x40000FFF` and GPIO at `0x40001000-0x40001FFF` are
 internal AHB slaves. Cacheless CPU loads and stores are routed directly to the
 data AHB master.
 
+The QSPI controller also provides conventional 4-wire SPI when
+`CONTROL.SPI_4WIRE=1`: IO0 is MOSI and IO1 is MISO. On Tang this maps to
+P6/T6/T7/R8 for MOSI/SCLK/CS_n/MISO, while IO2 and IO3 remain available for
+quad transfers. Physical SWD is enabled on SWCLK=T8 and SWDIO=P9.
+
 ## Bus subset
 
 The implementation uses 32-bit AHB-Lite transfers:
@@ -68,7 +73,7 @@ is compiled out in that configuration.
   stream.
 
 The Gowin 1.9.12.04 Tang flow completes synthesis, placement, routing, and
-bitstream generation for the AHB profile. The placed result uses 11,385 LUTs,
-680 ALUs, 3,229 registers, and 16 BSRAM blocks. It currently reports
-22.881 MHz actual Fmax against the 27 MHz board clock; the limiting path is in
-the existing CPU instruction datapath rather than the AHB fabric.
+bitstream generation for the AHB/SPI/SWD profile. The 27 MHz board oscillator
+is divided by two to a 13.5 MHz SoC clock. The placed result uses 14,021 LUTs,
+979 ALUs, 4,477 registers, and 16 BSRAM blocks. It has zero setup/hold timing
+violations at 13.5 MHz and 6.829 ns worst setup margin.

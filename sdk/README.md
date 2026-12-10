@@ -7,10 +7,14 @@ Cortex-M3 SoC:
 - CMSIS-Core device configuration and core access
 - `SystemInit` and `SystemCoreClock`
 - UART initialization and blocking write helpers
+- QSPI/4-wire SPI initialization and blocking transfer helpers
 - A freestanding linker script and deterministic firmware-image conversion
 
 The example application lives outside the common SDK tree in
 `examples/hello_world`.
+
+The Tang-20K default is a 13.5 MHz system clock derived from the 27 MHz board
+oscillator. Builds that target another SoC clock must override `SYSCLK_HZ`.
 
 ## Requirements
 
@@ -34,6 +38,11 @@ make -C sdk CMSIS_DIR="$CMSIS_DIR"
 By default this builds `examples/hello_world` into `build/hello_world/`.
 The build produces an ELF file, raw binary, word-oriented FPGA image, and
 byte-oriented simulation image.
+
+`m3e/spi.h` configures the Tang QSPI controller for conventional 4-wire SPI
+mode (`CONTROL.SPI_4WIRE=1`) and provides an opcode/address/data transfer API.
+The same controller remains capable of single/dual/quad QSPI transfers when
+that mode is not selected.
 
 Use `APP_DIR` and `OUT_STEM` to build another application or select a different
 output location.

@@ -41,6 +41,7 @@ module tb_m3_swj_dp;
     reg [31:0] read_value;
     reg [31:0] read_value_2;
     reg [2:0] ack;
+    reg parity_ok;
     reg [34:0] jtag_input;
     reg [34:0] jtag_output;
     reg [3:0] captured_ir;
@@ -49,7 +50,11 @@ module tb_m3_swj_dp;
     assign swdio = swdio_oe ? swdio_drive : 1'bz;
     pullup (swdio);
 
+`ifdef SWD_HARDWARE_TIMING
+    always #37 clk = ~clk;
+`else
     always #5 clk = ~clk;
+`endif
 
     m3_swj_dp dut (
         .clk(clk),
@@ -141,6 +146,8 @@ module tb_m3_swj_dp;
         // SWD: line reset, request parity, DP registers, AP TAR/DRW, and APB
         // wait states.
         // ---------------------------------------------------------------------
+        swd_line_reset_no_delimiter;
+        swd_jtag_to_swd;
         swd_line_reset;
 
         swd_dp_read(2'd0, read_value, ack);
@@ -149,10 +156,13 @@ module tb_m3_swj_dp;
 
         // A request with deliberately wrong parity must ACK FAULT and must not
         // disturb the subsequent valid DPIDR read.
+        // A parity-invalid packet is ignored so the sliding header search can
+        // resynchronize. The next valid packet still has to decode correctly.
         swd_transfer(1'b0, 1'b0, 2'd0, 32'b0, 1'b1,
                      ack, read_value, jtag_sample);
-        check_value(32'h0000_0004, {29'b0, ack},
-                    "SWD bad request parity ACK");
+        swd_line_reset_no_delimiter;
+        swd_jtag_to_swd;
+        swd_line_reset;
         swd_dp_read(2'd0, read_value, ack);
         check_value(EXPECTED_DPIDR, read_value,
                     "SWD DPIDR after parity fault");
@@ -164,6 +174,22 @@ module tb_m3_swj_dp;
         swd_dp_write(2'd2, 32'h0000_0000);
         swd_dp_read(2'd2, read_value, ack);
         check_value(32'h0000_0000, read_value, "SWD SELECT AP bank zero");
+
+        swd_dp_write(2'd2, 32'h0000_00F0);
+        swd_ap_read_poll(2'd3, read_value, ack);
+        check_value(32'h0000_0001, {29'b0, ack}, "SWD AP IDR read ACK");
+        check_value(32'h2477_0011, read_value, "SWD AP IDR");
+        swd_dp_read(2'd3, read_value, ack);
+        check_value(32'h2477_0011, read_value, "SWD AP IDR through RDBUFF");
+        swd_ap_read_poll(2'd2, read_value, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD AP BASE read ACK");
+        check_value(32'hE00F_F003, read_value, "SWD AP BASE");
+        swd_ap_read_poll(2'd1, read_value, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD AP CFG read ACK");
+        check_value(32'h0000_0000, read_value, "SWD AP CFG");
+        swd_dp_write(2'd2, 32'h0000_0000);
 
         swd_ap_write(2'd1, 32'h2000_0000, ack);
         check_value(32'h0000_0001, {29'b0, ack}, "SWD AP TAR write ACK");
@@ -187,8 +213,27 @@ module tb_m3_swj_dp;
         check_value(32'h0000_0001, {29'b0, ack}, "SWD AP DRW read ACK");
         check_value(32'hCAFE_BABE, read_value, "SWD AP DRW read data");
 
+        swd_dp_write(2'd2, 32'h0000_0010);
+        swd_ap_read_poll(2'd0, read_value, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD AP BD0 read ACK");
+        check_value(32'hCAFE_BABE, read_value, "SWD AP BD0 read data");
+        swd_dp_write(2'd2, 32'h0000_0000);
+
         swd_dp_read(2'd3, read_value, ack);
         check_value(32'hCAFE_BABE, read_value, "SWD RDBUFF");
+
+        // An unsupported APSEL must clear the posted AP result so discovery
+        // terminates instead of seeing AP0's IDR again.
+        swd_dp_write(2'd2, 32'h0100_00F0);
+        swd_transfer(1'b1, 1'b0, 2'd3, 32'b0, 1'b0,
+                     ack, read_value, parity_ok);
+        check_value(32'h0000_0004, {29'b0, ack},
+                    "SWD unsupported APSEL ACK");
+        swd_dp_read(2'd3, read_value, ack);
+        check_value(32'h0000_0000, read_value,
+                    "SWD unsupported APSEL RDBUFF");
+        swd_dp_write(2'd2, 32'h0000_0000);
 
         swd_ap_read_poll(2'd1, read_value, ack);
         check_value(32'h0000_0001, {29'b0, ack}, "SWD AP TAR read ACK");

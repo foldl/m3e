@@ -11,6 +11,7 @@
 module cortex_m3_soc #(
     parameter ENABLE_MPU = 1,
     parameter ENABLE_DEBUG = 1,
+    parameter ENABLE_TRACE = 1,
     parameter ENABLE_CACHES = 1,
     parameter USE_AHB = 0
 ) (
@@ -159,6 +160,7 @@ module cortex_m3_soc #(
     input  wire        tdi,
     output wire        tdo,
     output wire        dap_ap_busy,
+    output wire [7:0]  dap_debug_state,
 
     // Compact trace stream.
     input  wire        trace_ready,
@@ -234,9 +236,28 @@ module cortex_m3_soc #(
     wire [31:0] dap_apb_prdata;
     wire        dap_apb_pslverr;
 
-    wire        dap_owns_debug_apb = dap_apb_psel;
+    wire dap_debug_psel =
+        dap_apb_psel && (dap_apb_paddr[31:20] == 12'hE00);
+    wire dap_system_psel = dap_apb_psel && !dap_debug_psel;
+    wire dap_system_pready;
+    wire [31:0] dap_system_prdata;
+    wire dap_system_pslverr;
+    wire [31:0] debug_ahb_haddr;
+    wire [2:0]  debug_ahb_hburst;
+    wire [2:0]  debug_ahb_hsize;
+    wire [1:0]  debug_ahb_htrans;
+    wire        debug_ahb_hwrite;
+    wire [3:0]  debug_ahb_hprot;
+    wire [31:0] debug_ahb_hwdata;
+    wire [3:0]  debug_ahb_hstrb;
+    wire        debug_ahb_data_phase;
+    wire        debug_ahb_hready;
+    wire        debug_ahb_hresp;
+    wire [31:0] debug_ahb_hrdata;
+
+    wire        dap_owns_debug_apb = dap_debug_psel;
     wire        debug_apb_psel =
-        dap_owns_debug_apb ? dap_apb_psel : dbg_psel;
+        dap_owns_debug_apb ? dap_debug_psel : dbg_psel;
     wire        debug_apb_penable =
         dap_owns_debug_apb ? dap_apb_penable : dbg_penable;
     wire        debug_apb_pwrite =
@@ -257,6 +278,21 @@ module cortex_m3_soc #(
         (debug_apb_paddr[31:16] == 16'b0)
         ? {20'hE000E, debug_apb_paddr[11:0]}
         : debug_apb_paddr;
+    wire debug_rom_target =
+        (normalized_debug_paddr >= 32'hE00F_F000) &&
+        (normalized_debug_paddr <= 32'hE00F_FFFF);
+    wire debug_scs_id_target =
+        (normalized_debug_paddr >= 32'hE000_EFD0) &&
+        (normalized_debug_paddr <= 32'hE000_EFFF);
+    wire debug_dwt_id_target =
+        (normalized_debug_paddr >= 32'hE000_1FD0) &&
+        (normalized_debug_paddr <= 32'hE000_1FFF);
+    wire debug_fpb_id_target =
+        (normalized_debug_paddr >= 32'hE000_2FD0) &&
+        (normalized_debug_paddr <= 32'hE000_2FFF);
+    wire debug_virtual_target =
+        debug_rom_target || debug_scs_id_target ||
+        debug_dwt_id_target || debug_fpb_id_target;
     wire debug_coredebug_target =
         (normalized_debug_paddr >= 32'hE000_EDF0) &&
         (normalized_debug_paddr <= 32'hE000_EDFF);
@@ -272,11 +308,18 @@ module cortex_m3_soc #(
     wire debug_apb_unmapped =
         !debug_coredebug_target &&
         !debug_system_target &&
-        !debug_scs_target;
+        !debug_scs_target &&
+        !debug_virtual_target;
+    wire debug_virtual_pready;
+    wire [31:0] debug_virtual_prdata;
+    wire debug_virtual_pslverr;
 
-    assign dap_apb_pready = debug_apb_pready;
-    assign dap_apb_prdata = debug_apb_prdata;
-    assign dap_apb_pslverr = debug_apb_pslverr;
+    assign dap_apb_pready = dap_system_psel ?
+                            dap_system_pready : debug_apb_pready;
+    assign dap_apb_prdata = dap_system_psel ?
+                            dap_system_prdata : debug_apb_prdata;
+    assign dap_apb_pslverr = dap_system_psel ?
+                             dap_system_pslverr : debug_apb_pslverr;
 
     wire        core_debug_ppb_pready;
     wire [31:0] core_debug_ppb_prdata;
@@ -285,15 +328,19 @@ module cortex_m3_soc #(
     assign debug_apb_pready =
         debug_apb_unmapped
         ? (debug_apb_psel && debug_apb_penable)
+        : debug_virtual_target
+          ? debug_virtual_pready
         : debug_coredebug_target
           ? debug_unit_pready
           : core_debug_ppb_pready;
     assign debug_apb_prdata =
+        debug_virtual_target ? debug_virtual_prdata :
         debug_coredebug_target ? debug_unit_prdata :
                                  core_debug_ppb_prdata;
     assign debug_apb_pslverr =
         (debug_apb_unmapped &&
          debug_apb_psel && debug_apb_penable) ||
+        (debug_virtual_target && debug_virtual_pslverr) ||
         (debug_coredebug_target && debug_unit_pslverr) ||
         ((debug_system_target || debug_scs_target) &&
          core_debug_ppb_pslverr);
@@ -563,63 +610,124 @@ module cortex_m3_soc #(
 
     generate
         if (USE_AHB) begin : g_ahb_data_fabric
-            // Internal AHB device decode. The burst master holds the command
-            // address until completion, so it is a stable route select.
+            localparam [1:0] AHB_OWNER_IDLE  = 2'd0;
+            localparam [1:0] AHB_OWNER_CPU   = 2'd1;
+            localparam [1:0] AHB_OWNER_DEBUG = 2'd2;
+
+            reg [1:0] ahb_owner_q;
+            wire owner_debug =
+                (ahb_owner_q == AHB_OWNER_DEBUG);
+            wire cpu_transfer_active =
+                (data_ahb_master_htrans != 2'b00);
+            wire debug_transfer_active =
+                (debug_ahb_htrans != 2'b00);
+
+            wire [31:0] fabric_haddr =
+                owner_debug ? debug_ahb_haddr : data_ahb_master_haddr;
+            wire [2:0] fabric_hburst =
+                owner_debug ? debug_ahb_hburst : data_ahb_master_hburst;
+            wire [2:0] fabric_hsize =
+                owner_debug ? debug_ahb_hsize : data_ahb_master_hsize;
+            wire [1:0] fabric_htrans =
+                owner_debug ? debug_ahb_htrans : data_ahb_master_htrans;
+            wire fabric_hwrite =
+                owner_debug ? debug_ahb_hwrite : data_ahb_master_hwrite;
+            wire [3:0] fabric_hprot =
+                owner_debug ? debug_ahb_hprot : data_ahb_master_hprot;
+            wire [31:0] fabric_hwdata =
+                owner_debug ? debug_ahb_hwdata : data_ahb_master_hwdata;
+            wire [3:0] fabric_hstrb =
+                owner_debug ? debug_ahb_hstrb : data_ahb_master_hstrb;
+
+            // Internal AHB device decode. A burst master holds its address
+            // until completion, making the address a stable route select.
             wire data_mem_is_qspi =
-                (data_burst_addr[31:12] == QSPI_ADDRESS_PAGE);
+                (fabric_haddr[31:12] == QSPI_ADDRESS_PAGE);
             wire data_mem_is_gpio =
-                (data_burst_addr[31:12] == GPIO_ADDRESS_PAGE);
+                (fabric_haddr[31:12] == GPIO_ADDRESS_PAGE);
             wire data_mem_is_internal =
                 data_mem_is_qspi || data_mem_is_gpio;
 
-            assign qspi_ahb_haddr  = data_ahb_master_haddr;
-            assign qspi_ahb_hsize  = data_ahb_master_hsize;
-            assign qspi_ahb_htrans =
-                data_ahb_master_htrans & {2{data_mem_is_qspi}};
-            assign qspi_ahb_hwrite = data_ahb_master_hwrite;
-            assign qspi_ahb_hprot  = data_ahb_master_hprot;
-            assign qspi_ahb_hwdata = data_ahb_master_hwdata;
-            assign qspi_ahb_hstrb  = data_ahb_master_hstrb;
-            assign qspi_ahb_hready =
+            wire fabric_hready =
                 data_mem_is_qspi ? qspi_ahb_hreadyout :
                 data_mem_is_gpio ? gpio_ahb_hreadyout :
                                    m_ahb_d_hready;
-
-            assign gpio_ahb_haddr  = data_ahb_master_haddr;
-            assign gpio_ahb_hsize  = data_ahb_master_hsize;
-            assign gpio_ahb_htrans =
-                data_ahb_master_htrans & {2{data_mem_is_gpio}};
-            assign gpio_ahb_hwrite = data_ahb_master_hwrite;
-            assign gpio_ahb_hprot  = data_ahb_master_hprot;
-            assign gpio_ahb_hwdata = data_ahb_master_hwdata;
-            assign gpio_ahb_hstrb  = data_ahb_master_hstrb;
-            assign gpio_ahb_hready =
-                data_mem_is_qspi ? qspi_ahb_hreadyout :
-                data_mem_is_gpio ? gpio_ahb_hreadyout :
-                                   m_ahb_d_hready;
-
-            assign m_ahb_d_haddr  = data_ahb_master_haddr;
-            assign m_ahb_d_hburst = data_ahb_master_hburst;
-            assign m_ahb_d_hsize  = data_ahb_master_hsize;
-            assign m_ahb_d_htrans =
-                data_ahb_master_htrans & {2{!data_mem_is_internal}};
-            assign m_ahb_d_hwrite = data_ahb_master_hwrite;
-            assign m_ahb_d_hprot  = data_ahb_master_hprot;
-            assign m_ahb_d_hwdata = data_ahb_master_hwdata;
-            assign m_ahb_d_hstrb  = data_ahb_master_hstrb;
-
-            assign data_ahb_master_hready =
-                data_mem_is_qspi ? qspi_ahb_hreadyout :
-                data_mem_is_gpio ? gpio_ahb_hreadyout :
-                                   m_ahb_d_hready;
-            assign data_ahb_master_hresp =
+            wire fabric_hresp =
                 data_mem_is_qspi ? qspi_ahb_hresp :
                 data_mem_is_gpio ? gpio_ahb_hresp :
                                    m_ahb_d_hresp;
-            assign data_ahb_master_hrdata =
+            wire [31:0] fabric_hrdata =
                 data_mem_is_qspi ? qspi_ahb_hrdata :
                 data_mem_is_gpio ? gpio_ahb_hrdata :
                                    m_ahb_d_hrdata;
+
+            always @(posedge clk or negedge reset_n) begin
+                if (!reset_n) begin
+                    ahb_owner_q <= AHB_OWNER_IDLE;
+                end else begin
+                    case (ahb_owner_q)
+                        AHB_OWNER_IDLE: begin
+                            if (debug_transfer_active)
+                                ahb_owner_q <= AHB_OWNER_DEBUG;
+                            else if (cpu_transfer_active)
+                                ahb_owner_q <= AHB_OWNER_CPU;
+                        end
+
+                        AHB_OWNER_CPU: begin
+                            if (fabric_hready)
+                                ahb_owner_q <= AHB_OWNER_IDLE;
+                        end
+
+                        AHB_OWNER_DEBUG: begin
+                            if (fabric_hready && debug_ahb_data_phase)
+                                ahb_owner_q <= AHB_OWNER_IDLE;
+                        end
+
+                        default: ahb_owner_q <= AHB_OWNER_IDLE;
+                    endcase
+                end
+            end
+
+            assign data_ahb_master_hready =
+                (owner_debug ||
+                 ((ahb_owner_q == AHB_OWNER_IDLE) &&
+                  debug_transfer_active)) ? 1'b0 : fabric_hready;
+            assign data_ahb_master_hresp = fabric_hresp;
+            assign data_ahb_master_hrdata = fabric_hrdata;
+            assign debug_ahb_hready =
+                owner_debug ? fabric_hready : 1'b0;
+            assign debug_ahb_hresp = fabric_hresp;
+            assign debug_ahb_hrdata = fabric_hrdata;
+
+            assign qspi_ahb_haddr  = fabric_haddr;
+            assign qspi_ahb_hsize  = fabric_hsize;
+            assign qspi_ahb_htrans =
+                fabric_htrans & {2{data_mem_is_qspi}};
+            assign qspi_ahb_hwrite = fabric_hwrite;
+            assign qspi_ahb_hprot  = fabric_hprot;
+            assign qspi_ahb_hwdata = fabric_hwdata;
+            assign qspi_ahb_hstrb  = fabric_hstrb;
+            assign qspi_ahb_hready = fabric_hready;
+
+            assign gpio_ahb_haddr  = fabric_haddr;
+            assign gpio_ahb_hsize  = fabric_hsize;
+            assign gpio_ahb_htrans =
+                fabric_htrans & {2{data_mem_is_gpio}};
+            assign gpio_ahb_hwrite = fabric_hwrite;
+            assign gpio_ahb_hprot  = fabric_hprot;
+            assign gpio_ahb_hwdata = fabric_hwdata;
+            assign gpio_ahb_hstrb  = fabric_hstrb;
+            assign gpio_ahb_hready = fabric_hready;
+
+            assign m_ahb_d_haddr  = fabric_haddr;
+            assign m_ahb_d_hburst = fabric_hburst;
+            assign m_ahb_d_hsize  = fabric_hsize;
+            assign m_ahb_d_htrans =
+                fabric_htrans & {2{!data_mem_is_internal}};
+            assign m_ahb_d_hwrite = fabric_hwrite;
+            assign m_ahb_d_hprot  = fabric_hprot;
+            assign m_ahb_d_hwdata = fabric_hwdata;
+            assign m_ahb_d_hstrb  = fabric_hstrb;
 
             // Keep the unused AXI inputs of the selected AHB peripherals at a
             // defined value so the reduced Tang configuration elaborates
@@ -872,7 +980,8 @@ module cortex_m3_soc #(
 
     cortex_m3_core #(
         .ENABLE_MPU(ENABLE_MPU),
-        .ENABLE_DEBUG(ENABLE_DEBUG)
+        .ENABLE_DEBUG(ENABLE_DEBUG),
+        .ENABLE_TRACE(ENABLE_TRACE)
     ) cpu (
         .clk(clk),
         .reset_n(reset_n),
@@ -902,7 +1011,8 @@ module cortex_m3_soc #(
         .debug_trace_enable(debug_trace_enable),
         .debug_vector_catch(debug_vector_catch),
         .debug_ppb_psel(debug_apb_psel &&
-                        (debug_system_target || debug_scs_target)),
+                        (debug_system_target || debug_scs_target) &&
+                        !debug_virtual_target),
         .debug_ppb_penable(debug_apb_penable),
         .debug_ppb_pwrite(debug_apb_pwrite),
         .debug_ppb_paddr(normalized_debug_paddr),
@@ -941,6 +1051,19 @@ module cortex_m3_soc #(
 
     generate
         if (ENABLE_DEBUG) begin : g_debug
+            (* keep = 1 *) m3_debug_rom debug_rom (
+                .clk(clk),
+                .reset_n(reset_n),
+                .psel(debug_apb_psel && debug_virtual_target),
+                .penable(debug_apb_penable),
+                .pwrite(debug_apb_pwrite),
+                .paddr(normalized_debug_paddr),
+                .pstrb(debug_apb_pstrb),
+                .pready(debug_virtual_pready),
+                .prdata(debug_virtual_prdata),
+                .pslverr(debug_virtual_pslverr)
+            );
+
             m3_debug_unit debug_unit (
                 .clk(clk),
                 .reset_n(reset_n),
@@ -994,7 +1117,8 @@ module cortex_m3_soc #(
                 .m_apb_pready(dap_apb_pready),
                 .m_apb_prdata(dap_apb_prdata),
                 .m_apb_pslverr(dap_apb_pslverr),
-                .ap_busy(dap_ap_busy)
+                .ap_busy(dap_ap_busy),
+                .debug_state(dap_debug_state)
             );
         end else begin : g_no_debug
             assign debug_halt_request = 1'b0;
@@ -1017,7 +1141,58 @@ module cortex_m3_soc #(
             assign dap_apb_pwdata = 32'b0;
             assign dap_apb_pstrb = 4'b0;
             assign dap_ap_busy = 1'b0;
+            assign dap_debug_state = 8'b0;
+            assign debug_virtual_pready = 1'b0;
+            assign debug_virtual_prdata = 32'b0;
+            assign debug_virtual_pslverr = 1'b0;
             assign tdo = 1'b0;
+        end
+    endgenerate
+
+    generate
+        if (USE_AHB) begin : g_debug_ahb_bridge
+            m3_apb_to_ahb_lite debug_system_bridge (
+                .clk(clk),
+                .reset_n(reset_n),
+                .psel(dap_system_psel),
+                .penable(dap_apb_penable),
+                .pwrite(dap_apb_pwrite),
+                .paddr(dap_apb_paddr),
+                .pwdata(dap_apb_pwdata),
+                .pstrb(dap_apb_pstrb),
+                .pready(dap_system_pready),
+                .prdata(dap_system_prdata),
+                .pslverr(dap_system_pslverr),
+                .m_ahb_haddr(debug_ahb_haddr),
+                .m_ahb_hburst(debug_ahb_hburst),
+                .m_ahb_hsize(debug_ahb_hsize),
+                .m_ahb_htrans(debug_ahb_htrans),
+                .m_ahb_hwrite(debug_ahb_hwrite),
+                .m_ahb_hprot(debug_ahb_hprot),
+                .m_ahb_hwdata(debug_ahb_hwdata),
+                .m_ahb_hstrb(debug_ahb_hstrb),
+                .m_ahb_data_phase(debug_ahb_data_phase),
+                .m_ahb_hready(debug_ahb_hready),
+                .m_ahb_hresp(debug_ahb_hresp),
+                .m_ahb_hrdata(debug_ahb_hrdata)
+            );
+        end else begin : g_no_debug_ahb_bridge
+            assign dap_system_pready = 1'b1;
+            assign dap_system_prdata = 32'b0;
+            assign dap_system_pslverr =
+                dap_apb_psel && dap_apb_penable;
+            assign debug_ahb_haddr = 32'b0;
+            assign debug_ahb_hburst = 3'b0;
+            assign debug_ahb_hsize = 3'b010;
+            assign debug_ahb_htrans = 2'b0;
+            assign debug_ahb_hwrite = 1'b0;
+            assign debug_ahb_hprot = 4'b0011;
+            assign debug_ahb_hwdata = 32'b0;
+            assign debug_ahb_hstrb = 4'b0;
+            assign debug_ahb_data_phase = 1'b0;
+            assign debug_ahb_hready = 1'b1;
+            assign debug_ahb_hresp = 1'b0;
+            assign debug_ahb_hrdata = 32'b0;
         end
     endgenerate
 

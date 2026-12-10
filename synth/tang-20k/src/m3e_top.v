@@ -22,10 +22,6 @@ module m3e_top #(
 
     input  wire        swclk,
     inout  wire        swdio,
-    input  wire        tck,
-    input  wire        tms,
-    input  wire        tdi,
-    output wire        tdo,
 
     output wire [3:0]  status_led
 );
@@ -77,14 +73,58 @@ module m3e_top #(
     wire        qspi_io_out_3;
     wire [3:0]  qspi_io_oe;
     wire [3:0]  qspi_io_in;
+    wire        clk_sys;
 
     wire        dap_ap_busy;
+    wire [7:0]  dap_debug_state;
     wire        trace_valid;
     wire [2:0]  trace_kind;
     wire [31:0] trace_pc;
     wire [31:0] trace_address;
     wire [31:0] trace_data;
     wire [8:0]  trace_exception;
+
+    wire [0:0]  unused_axi_i_awid;
+    wire [31:0] unused_axi_i_awaddr;
+    wire [3:0]  unused_axi_i_awlen;
+    wire [2:0]  unused_axi_i_awsize;
+    wire [1:0]  unused_axi_i_awburst;
+    wire [2:0]  unused_axi_i_awprot;
+    wire        unused_axi_i_awvalid;
+    wire [31:0] unused_axi_i_wdata;
+    wire [3:0]  unused_axi_i_wstrb;
+    wire        unused_axi_i_wlast;
+    wire        unused_axi_i_wvalid;
+    wire        unused_axi_i_bready;
+    wire [0:0]  unused_axi_i_arid;
+    wire [31:0] unused_axi_i_araddr;
+    wire [3:0]  unused_axi_i_arlen;
+    wire [2:0]  unused_axi_i_arsize;
+    wire [1:0]  unused_axi_i_arburst;
+    wire [2:0]  unused_axi_i_arprot;
+    wire        unused_axi_i_arvalid;
+    wire        unused_axi_i_rready;
+
+    wire [0:0]  unused_axi_d_awid;
+    wire [31:0] unused_axi_d_awaddr;
+    wire [3:0]  unused_axi_d_awlen;
+    wire [2:0]  unused_axi_d_awsize;
+    wire [1:0]  unused_axi_d_awburst;
+    wire [2:0]  unused_axi_d_awprot;
+    wire        unused_axi_d_awvalid;
+    wire [31:0] unused_axi_d_wdata;
+    wire [3:0]  unused_axi_d_wstrb;
+    wire        unused_axi_d_wlast;
+    wire        unused_axi_d_wvalid;
+    wire        unused_axi_d_bready;
+    wire [0:0]  unused_axi_d_arid;
+    wire [31:0] unused_axi_d_araddr;
+    wire [3:0]  unused_axi_d_arlen;
+    wire [2:0]  unused_axi_d_arsize;
+    wire [1:0]  unused_axi_d_arburst;
+    wire [2:0]  unused_axi_d_arprot;
+    wire        unused_axi_d_arvalid;
+    wire        unused_axi_d_rready;
     wire        sleep;
     wire        lockup;
     wire        fault;
@@ -98,14 +138,24 @@ module m3e_top #(
     wire        data_bufferable;
     wire        data_shareable;
 
-    reg [3:0] reset_release_q;
-    always @(posedge clk or negedge reset_n) begin
+    // The placed core does not meet 27 MHz, so run the SoC and memories from
+    // the Tang clock resource divider at 13.5 MHz.
+    CLKDIV sys_clock_divider (
+        .HCLKIN(clk),
+        .RESETN(reset_n),
+        .CALIB(1'b0),
+        .CLKOUT(clk_sys)
+    );
+    defparam sys_clock_divider.DIV_MODE = "2";
+
+    reg [15:0] reset_release_q;
+    always @(posedge clk_sys or negedge reset_n) begin
         if (!reset_n)
-            reset_release_q <= 4'b0000;
+            reset_release_q <= 16'b0;
         else
-            reset_release_q <= {reset_release_q[2:0], 1'b1};
+            reset_release_q <= {reset_release_q[14:0], 1'b1};
     end
-    assign sys_reset_n = reset_release_q[3];
+    assign sys_reset_n = reset_release_q[15];
 
     assign irq = {13'b0, gpio_irq, qspi_irq, uart_irq};
     assign qspi_io_in[0] = qspi_io[0];
@@ -124,18 +174,85 @@ module m3e_top #(
     assign apb_pslverr = apb_psel && apb_penable;
 
     assign status_led = program_counter[3:0];
-    assign debug = program_counter[7:0];
+    // Permanent DAP diagnostic build. D1-D3=ACK[0:2],
+    // D5-D7=SWD phase[2:0].
+    assign debug = dap_debug_state;
 
     cortex_m3_soc #(
         .ENABLE_MPU(1'b0),
-        .ENABLE_DEBUG(1'b0),
+        .ENABLE_DEBUG(1'b1),
+        .ENABLE_TRACE(1'b0),
         .ENABLE_CACHES(1'b0),
         .USE_AHB(1'b1)
     ) soc (
-        .clk(clk),
+        .clk(clk_sys),
         .reset_n(sys_reset_n),
         .irq(irq),
         .event_in(|irq),
+
+        .m_axi_i_awid(unused_axi_i_awid),
+        .m_axi_i_awaddr(unused_axi_i_awaddr),
+        .m_axi_i_awlen(unused_axi_i_awlen),
+        .m_axi_i_awsize(unused_axi_i_awsize),
+        .m_axi_i_awburst(unused_axi_i_awburst),
+        .m_axi_i_awprot(unused_axi_i_awprot),
+        .m_axi_i_awvalid(unused_axi_i_awvalid),
+        .m_axi_i_awready(1'b0),
+        .m_axi_i_wdata(unused_axi_i_wdata),
+        .m_axi_i_wstrb(unused_axi_i_wstrb),
+        .m_axi_i_wlast(unused_axi_i_wlast),
+        .m_axi_i_wvalid(unused_axi_i_wvalid),
+        .m_axi_i_wready(1'b0),
+        .m_axi_i_bid(1'b0),
+        .m_axi_i_bresp(2'b0),
+        .m_axi_i_bvalid(1'b0),
+        .m_axi_i_bready(unused_axi_i_bready),
+        .m_axi_i_arid(unused_axi_i_arid),
+        .m_axi_i_araddr(unused_axi_i_araddr),
+        .m_axi_i_arlen(unused_axi_i_arlen),
+        .m_axi_i_arsize(unused_axi_i_arsize),
+        .m_axi_i_arburst(unused_axi_i_arburst),
+        .m_axi_i_arprot(unused_axi_i_arprot),
+        .m_axi_i_arvalid(unused_axi_i_arvalid),
+        .m_axi_i_arready(1'b0),
+        .m_axi_i_rid(1'b0),
+        .m_axi_i_rdata(32'b0),
+        .m_axi_i_rresp(2'b0),
+        .m_axi_i_rlast(1'b0),
+        .m_axi_i_rvalid(1'b0),
+        .m_axi_i_rready(unused_axi_i_rready),
+
+        .m_axi_d_awid(unused_axi_d_awid),
+        .m_axi_d_awaddr(unused_axi_d_awaddr),
+        .m_axi_d_awlen(unused_axi_d_awlen),
+        .m_axi_d_awsize(unused_axi_d_awsize),
+        .m_axi_d_awburst(unused_axi_d_awburst),
+        .m_axi_d_awprot(unused_axi_d_awprot),
+        .m_axi_d_awvalid(unused_axi_d_awvalid),
+        .m_axi_d_awready(1'b0),
+        .m_axi_d_wdata(unused_axi_d_wdata),
+        .m_axi_d_wstrb(unused_axi_d_wstrb),
+        .m_axi_d_wlast(unused_axi_d_wlast),
+        .m_axi_d_wvalid(unused_axi_d_wvalid),
+        .m_axi_d_wready(1'b0),
+        .m_axi_d_bid(1'b0),
+        .m_axi_d_bresp(2'b0),
+        .m_axi_d_bvalid(1'b0),
+        .m_axi_d_bready(unused_axi_d_bready),
+        .m_axi_d_arid(unused_axi_d_arid),
+        .m_axi_d_araddr(unused_axi_d_araddr),
+        .m_axi_d_arlen(unused_axi_d_arlen),
+        .m_axi_d_arsize(unused_axi_d_arsize),
+        .m_axi_d_arburst(unused_axi_d_arburst),
+        .m_axi_d_arprot(unused_axi_d_arprot),
+        .m_axi_d_arvalid(unused_axi_d_arvalid),
+        .m_axi_d_arready(1'b0),
+        .m_axi_d_rid(1'b0),
+        .m_axi_d_rdata(32'b0),
+        .m_axi_d_rresp(2'b0),
+        .m_axi_d_rlast(1'b0),
+        .m_axi_d_rvalid(1'b0),
+        .m_axi_d_rready(unused_axi_d_rready),
 
         .m_ahb_i_haddr(i_haddr),
         .m_ahb_i_hburst(i_hburst),
@@ -198,11 +315,12 @@ module m3e_top #(
 
         .swclk(swclk),
         .swdio(swdio),
-        .tck(tck),
-        .tms(tms),
-        .tdi(tdi),
-        .tdo(tdo),
+        .tck(1'b0),
+        .tms(1'b0),
+        .tdi(1'b0),
+        .tdo(),
         .dap_ap_busy(dap_ap_busy),
+        .dap_debug_state(dap_debug_state),
 
         .trace_ready(1'b1),
         .trace_valid(trace_valid),
@@ -230,7 +348,7 @@ module m3e_top #(
         .FIRMWARE_HEX("src/firmware.hex"),
         .RAM_BYTES(RAM_BYTES)
     ) memory (
-        .clk(clk),
+        .clk(clk_sys),
         .reset_n(sys_reset_n),
 
         .i_s_ahb_haddr(i_haddr),

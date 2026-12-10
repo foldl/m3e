@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 
 // AHB-Lite/AXI4 single/dual/quad SPI controller with indirect byte FIFOs.
+// CONTROL[24] enables conventional 4-wire SPI: IO0 is MOSI and IO1 is MISO.
 //
 // COMMAND captures one complete transaction configuration and preloads a
 // private byte buffer from the TX FIFO before chip select is asserted. This
@@ -123,7 +124,7 @@ module m3_qspi #(
         {8{reg_wstrb[0]}}
     };
 
-    reg [23:0] control_q;
+    reg [31:0] control_q;
     reg [31:0] clock_div_q;
     reg [31:0] command_fields_q;
     reg [31:0] address_q;
@@ -172,6 +173,7 @@ module m3_qspi #(
     reg [2:0]  current_lane_shift;
     reg [3:0]  current_cycles_per_byte;
     reg [3:0]  current_lane_mask;
+    reg        active_spi_4wire_q;
 
     reg [31:0] control_merged;
     reg [31:0] command_merged;
@@ -186,6 +188,11 @@ module m3_qspi #(
         (command_next[17:16] != 2'b11) &&
         (command_next[19:18] != 2'b11) &&
         (command_next[21:20] != 2'b11);
+    wire       command_4wire_legal =
+        !control_q[24] ||
+        ((command_next[17:16] == LANES_1) &&
+         (command_next[19:18] == LANES_1) &&
+         (command_next[21:20] == LANES_1));
     wire       command_length_legal =
         (length_q >= 32'd1) && (length_q <= 32'd16);
     wire       command_tx_room =
@@ -196,6 +203,7 @@ module m3_qspi #(
         ({1'b0, rx_capacity} >= {1'b0, length_q[4:0]});
     wire       command_valid =
         control_q[0] && !busy_q && command_lanes_legal &&
+        command_4wire_legal &&
         command_length_legal && command_tx_room && command_rx_room;
 
     wire       tx_empty = (tx_count_q == 5'd0);
@@ -213,7 +221,8 @@ module m3_qspi #(
         (tx_load_pop ? 5'd1 : 5'd0);
 
     wire [31:0] status_value = {
-        8'b0,
+        7'b0,
+        control_q[24],
         control_q[23:16],
         rx_count_q[3:0],
         tx_count_q[3:0],
@@ -293,8 +302,8 @@ module m3_qspi #(
     assign qspi_irq = |(irq_enable_q & irq_status_q);
 
     always @* begin
-        control_merged = (control_q & ~write_mask[23:0]) |
-                         (reg_wdata[23:0] & write_mask[23:0]);
+        control_merged = (control_q & ~write_mask) |
+                         (reg_wdata & write_mask);
         command_merged =
             (command_fields_q & ~write_mask) |
             (reg_wdata & write_mask);
@@ -347,7 +356,10 @@ module m3_qspi #(
 
         case (current_lanes)
             LANES_1:
-                rx_input_bits = {3'b0, spi_io_in[0]};
+                rx_input_bits = {
+                    3'b0,
+                    active_spi_4wire_q ? spi_io_in[1] : spi_io_in[0]
+                };
             LANES_2:
                 rx_input_bits = {
                     2'b0, spi_io_in[0], spi_io_in[1]
@@ -366,7 +378,10 @@ module m3_qspi #(
         spi_io_out_q = 4'b0;
         spi_io_oe_q  = 4'b0;
 
-        if (serial_active &&
+        if (serial_active && active_spi_4wire_q) begin
+            spi_io_oe_q = 4'b0001;
+            spi_io_out_q = {3'b0, tx_shift_q[7]};
+        end else if (serial_active &&
             ((phase_q == PH_COMMAND) ||
              (phase_q == PH_ADDRESS) ||
              ((phase_q == PH_DATA) && !active_read_data))) begin
@@ -389,8 +404,8 @@ module m3_qspi #(
         reg_rdata = 32'b0;
         if (address_aligned) begin
             case (register_offset)
-                REG_CONTROL:
-                    reg_rdata = {8'b0, control_q};
+                    REG_CONTROL:
+                    reg_rdata = control_q;
                 REG_STATUS:
                     reg_rdata = status_value;
                 REG_CLOCK_DIV:
@@ -497,7 +512,7 @@ module m3_qspi #(
     // is not launched unless all required TX bytes and legal lane widths exist.
     always @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            control_q              <= 24'b0;
+            control_q              <= 32'b0;
             clock_div_q            <= 32'b0;
             command_fields_q       <= 32'b0;
             address_q              <= 32'b0;
@@ -508,6 +523,7 @@ module m3_qspi #(
             active_command_q       <= 32'b0;
             active_address_q       <= 32'b0;
             active_length_q        <= 5'b0;
+            active_spi_4wire_q     <= 1'b0;
         end else begin
             launch_event_q        <= 1'b0;
             command_error_event_q <= 1'b0;
@@ -515,8 +531,8 @@ module m3_qspi #(
             if (register_write) begin
                 case (register_offset)
                     REG_CONTROL:
-                        control_q <= control_merged[23:0] &
-                                     24'h03_0001;
+                        control_q <= control_merged &
+                                     32'h0103_0001;
 
                     REG_CLOCK_DIV:
                         clock_div_q <= clock_div_merged;
@@ -528,6 +544,7 @@ module m3_qspi #(
                                 active_command_q <= command_next;
                                 active_address_q <= address_q;
                                 active_length_q  <= length_q[4:0];
+                                active_spi_4wire_q <= control_q[24];
                                 launch_event_q   <= 1'b1;
                             end else begin
                                 command_error_event_q <= 1'b1;

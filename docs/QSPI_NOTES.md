@@ -1,11 +1,11 @@
-# AXI Quad-SPI Controller
+# AHB-Lite/AXI Quad-SPI Controller
 
 ## Overview
 
-`rtl/peripherals/m3_qspi.v` is a self-contained AXI4 single/dual/quad SPI
-controller for the M3E-4 QSPI window at `0x40000000-0x40000FFF`. It uses the
-shared `m3_axi4_register_slave` adapter, a 16-byte TX FIFO, a 16-byte RX FIFO,
-and an indirect command engine.
+`rtl/peripherals/m3_qspi.v` is a self-contained AHB-Lite/AXI4 single/dual/quad
+SPI controller for the M3E-4 QSPI window at
+`0x40000000-0x40000FFF`. It uses either the AHB-Lite or AXI4 register adapter,
+a 16-byte TX FIFO, a 16-byte RX FIFO, and an indirect command engine.
 
 The engine accepts one transaction at a time. Before asserting `spi_cs_n`, it
 validates the command and copies the requested number of bytes from the TX FIFO
@@ -60,6 +60,7 @@ An unaligned or unmapped address returns `reg_error`, which becomes AXI
 |---|---|---|
 | `0` | `ENABLE` | Permit a COMMAND transaction to launch |
 | `17:16` | `SPI_MODE` | Mode 0 through 3 used for idle SCLK and reported in STATUS |
+| `24` | `SPI_4WIRE` | Standard SPI mode: IO0 is MOSI and IO1 is MISO |
 | others | Reserved | Read as zero |
 
 CONTROL resets to zero. The active transaction uses the SPI mode supplied in
@@ -80,6 +81,7 @@ the value reported by STATUS.
 | `11:8` | `TX_COUNT` | Low four bits of the five-bit TX occupancy |
 | `15:12` | `RX_COUNT` | Low four bits of the five-bit RX occupancy |
 | `23:16` | `SPI_MODE` | Mirrors CONTROL bits 23:16 |
+| `24` | `SPI_4WIRE` | Mirrors CONTROL bit 24 |
 
 The count fields are four bits wide, so a full 16-entry FIFO reports count zero
 in the field while its corresponding FULL bit is one. It also reports
@@ -185,6 +187,19 @@ Within one SCLK cycle, IO0 carries the first and most-significant serial bit.
 For dual transfers the next bit is on IO1. For quad transfers IO1, IO2, and IO3
 carry subsequent less-significant bits. This applies to opcode, address, TX
 data, and RX reconstruction.
+
+When `CONTROL.SPI_4WIRE=1`, command, address, and data lane fields must all be
+single-lane. IO0 remains an output for MOSI, while IO1 becomes the dedicated
+MISO input. The master keeps IO0 enabled for the full serial frame, including
+read-data and dummy phases, and never drives IO1. This mode supports
+conventional 4-wire SPI devices on the Tang QSPI header:
+
+| Signal | Tang pin | Controller lane |
+|---|---|---|
+| SCLK | T6 | `spi_sclk` |
+| CS_n | T7 | `spi_cs_n` |
+| MOSI | P6 | IO0 output |
+| MISO | R8 | IO1 input |
 
 The command engine has readable `ST_SETUP`, `ST_LEAD`, and `ST_TRAIL` clocking
 states in addition to load/start states. It captures at the selected CPHA edge

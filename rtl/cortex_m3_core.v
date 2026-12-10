@@ -9,7 +9,8 @@
 // ready/error handshake documented in docs/ARCHITECTURE.md.
 module cortex_m3_core #(
     parameter ENABLE_MPU = 1,
-    parameter ENABLE_DEBUG = 1
+    parameter ENABLE_DEBUG = 1,
+    parameter ENABLE_TRACE = 1
 ) (
     input  wire        clk,
     input  wire        reset_n,
@@ -2375,7 +2376,7 @@ module cortex_m3_core #(
                                      current_exception;
 
     generate
-        if (ENABLE_DEBUG) begin : g_trace_unit
+        if (ENABLE_DEBUG && ENABLE_TRACE) begin : g_trace_unit
             m3_trace_unit trace_unit (
                 .clk(clk),
                 .reset_n(reset_n),

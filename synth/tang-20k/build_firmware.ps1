@@ -1,7 +1,7 @@
 param(
     [string]$CmsisDir = $env:CMSIS_DIR,
     [string]$Distro = "Ubuntu",
-    [uint32]$SysclkHz = 27000000,
+    [uint32]$SysclkHz = 13500000,
     [switch]$Clean
 )
 

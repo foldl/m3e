@@ -46,7 +46,10 @@ module m3_swj_dp #(
     input  wire        m_apb_pslverr,
 
     // Integration status.
-    output wire        ap_busy
+    output wire        ap_busy,
+
+    // Temporary board-level state observation. Unused by normal integrations.
+    output wire [7:0]  debug_state
 );
     localparam [2:0] SWD_IDLE       = 3'd0;
     localparam [2:0] SWD_REQUEST    = 3'd1;
@@ -54,10 +57,15 @@ module m3_swj_dp #(
     localparam [2:0] SWD_ACK        = 3'd3;
     localparam [2:0] SWD_WRITE_DATA = 3'd4;
     localparam [2:0] SWD_READ_DATA  = 3'd5;
+    localparam [2:0] SWD_WRITE_TURN = 3'd6;
 
     localparam [2:0] SWD_ACK_OK     = 3'b001;
     localparam [2:0] SWD_ACK_WAIT   = 3'b010;
     localparam [2:0] SWD_ACK_FAULT  = 3'b100;
+    localparam [15:0] SWD_JTAG_TO_SWD = 16'hE79E;
+    localparam [31:0] AP_BASE_VALUE = 32'hE00F_F003;
+    localparam [31:0] AP_CFG_VALUE  = 32'h0000_0000;
+    localparam [31:0] AP_BASE_HI_VALUE = 32'h0000_0000;
 
     localparam [3:0] JTAG_IDCODE = 4'h1;
     localparam [3:0] JTAG_DPACC  = 4'hA;
@@ -93,6 +101,7 @@ module m3_swj_dp #(
     reg swclk_delay_q;
     reg swdio_meta_q;
     reg swdio_sync_q;
+    reg [4:0] swclk_rise_pipe_q;
 
     reg tck_meta_q;
     reg tck_sync_q;
@@ -102,8 +111,13 @@ module m3_swj_dp #(
     reg tdi_meta_q;
     reg tdi_sync_q;
 
-    wire swclk_rise = swclk_sync_q && !swclk_delay_q;
-    wire swclk_fall = !swclk_sync_q && swclk_delay_q;
+    wire swclk_rise_raw = swclk_sync_q && !swclk_delay_q;
+    wire swclk_fall_raw = !swclk_sync_q && swclk_delay_q;
+    wire swclk_rise = swclk_rise_pipe_q[4];
+    wire swclk_fall = swclk_fall_raw;
+    // Sample SWDIO after the delayed edge so probes that change data close to
+    // SWCLK still present the correct bit to the parser.
+    wire swdio_sample = swdio_meta_q;
     wire tck_rise = tck_sync_q && !tck_delay_q;
     wire tck_fall = !tck_sync_q && tck_delay_q;
 
@@ -114,6 +128,7 @@ module m3_swj_dp #(
             swclk_delay_q <= 1'b0;
             swdio_meta_q <= 1'b0;
             swdio_sync_q <= 1'b0;
+            swclk_rise_pipe_q <= 5'b0;
             tck_meta_q <= 1'b0;
             tck_sync_q <= 1'b0;
             tck_delay_q <= 1'b0;
@@ -127,6 +142,7 @@ module m3_swj_dp #(
             swclk_delay_q <= swclk_sync_q;
             swdio_meta_q <= swdio;
             swdio_sync_q <= swdio_meta_q;
+            swclk_rise_pipe_q <= {swclk_rise_pipe_q[3:0], swclk_rise_raw};
             tck_meta_q <= tck;
             tck_sync_q <= tck_meta_q;
             tck_delay_q <= tck_sync_q;
@@ -151,7 +167,7 @@ module m3_swj_dp #(
             swd_line_reset_pulse <= 1'b0;
 
             if ((swd_phase_q == SWD_IDLE) && !swd_oe_q &&
-                swclk_rise && swdio_sync_q) begin
+                swclk_rise && swdio_sample) begin
                 if (swd_line_reset_count_q < 7'd50) begin
                     if (swd_line_reset_count_q == 7'd49)
                         swd_line_reset_pulse <= 1'b1;
@@ -235,6 +251,7 @@ module m3_swj_dp #(
         .reset_n(reset_n),
         .access_req(mem_access_req),
         .access_write(mem_access_write),
+        .access_bank(select_q[7:4]),
         .access_addr(mem_access_addr),
         .access_wdata(mem_access_wdata),
         .access_rdata(mem_access_rdata),
@@ -278,25 +295,70 @@ module m3_swj_dp #(
     reg        swd_ap_wait_q;
     reg [1:0]  swd_ap_expected_addr_q;
     reg        swd_start_gate_q;
+    reg        swd_ignore_next_high_q;
+    reg        swd_header_ready_q;
+    reg        swd_switch_check_q;
+    reg        swd_switch_ignore_q;
+    reg        swd_switch_seen_q;
+    reg [3:0]  swd_switch_count_q;
+    reg        swd_reset_high_tail_q;
+    reg        swd_turnaround_done_q;
 
     assign swdio = swd_oe_q ? swdio_out_q : 1'bz;
+    assign debug_state[7] = swd_phase_q[2];
+    assign debug_state[6] = swd_phase_q[1];
+    assign debug_state[5] = swd_phase_q[0];
+    assign debug_state[4] = 1'b0;
+    assign debug_state[3] = swd_ack_q[2];
+    assign debug_state[2] = swd_ack_q[1];
+    assign debug_state[1] = swd_ack_q[0];
+    assign debug_state[0] = swd_reset_high_tail_q;
 
-    wire [7:0] swd_request_candidate = {swdio_sync_q, swd_shift_q[6:0]};
+    wire [7:0] swd_shifted_window = {swdio_sample, swd_shift_q[7:1]};
+    wire [7:0] swd_request_candidate =
+        swd_header_ready_q ? swd_shift_q : swd_shifted_window;
     wire       swd_candidate_start = swd_request_candidate[0];
     wire       swd_candidate_ap = swd_request_candidate[1];
-    wire       swd_candidate_write = swd_request_candidate[2];
+    wire       swd_candidate_write = !swd_request_candidate[2];
     wire [1:0] swd_candidate_addr =
         {swd_request_candidate[4], swd_request_candidate[3]};
     wire       swd_candidate_parity = swd_request_candidate[5];
     wire       swd_candidate_stop = swd_request_candidate[6];
     wire       swd_candidate_park = swd_request_candidate[7];
     wire       swd_request_parity_ok =
-        (^{swd_candidate_ap, swd_candidate_write,
+        (^{swd_candidate_ap, swd_request_candidate[2],
            swd_candidate_addr[1], swd_candidate_addr[0]}) ==
         swd_candidate_parity;
+    wire swd_request_frame_valid =
+        swd_candidate_start && !swd_candidate_stop && swd_candidate_park;
     wire swd_request_valid =
-        swd_candidate_start && !swd_candidate_stop &&
-        swd_candidate_park && swd_request_parity_ok;
+        swd_request_frame_valid && swd_request_parity_ok;
+    wire swd_ap_bank_zero = (select_q[7:4] == 4'b0);
+    wire swd_ap_bank_one = (select_q[7:4] == 4'b1);
+    wire swd_ap_bank_info = (select_q[7:4] == 4'hF);
+    wire swd_ap_idr_read =
+        swd_candidate_ap && !swd_candidate_write &&
+        (swd_candidate_addr == 2'd3) &&
+        swd_ap_bank_info &&
+        (select_q[31:24] == 8'b0);
+    wire swd_ap_base_read =
+        swd_candidate_ap && !swd_candidate_write &&
+        (swd_candidate_addr == 2'd2) &&
+        swd_ap_bank_info &&
+        (select_q[31:24] == 8'b0);
+    wire swd_ap_cfg_read =
+        swd_candidate_ap && !swd_candidate_write &&
+        (swd_candidate_addr == 2'd1) &&
+        swd_ap_bank_info &&
+        (select_q[31:24] == 8'b0);
+    wire swd_ap_base_hi_read =
+        swd_candidate_ap && !swd_candidate_write &&
+        (swd_candidate_addr == 2'd0) &&
+        swd_ap_bank_info &&
+        (select_q[31:24] == 8'b0);
+    wire swd_ap_info_read =
+        swd_ap_idr_read || swd_ap_base_read ||
+        swd_ap_cfg_read || swd_ap_base_hi_read;
 
     // JTAG TAP and scan state.
     reg [3:0]  tap_state_q;
@@ -358,6 +420,14 @@ module m3_swj_dp #(
             swd_ap_wait_q            <= 1'b0;
             swd_ap_expected_addr_q   <= 2'b0;
             swd_start_gate_q         <= 1'b1;
+            swd_ignore_next_high_q   <= 1'b0;
+            swd_header_ready_q       <= 1'b0;
+            swd_switch_check_q       <= 1'b0;
+            swd_switch_ignore_q      <= 1'b0;
+            swd_switch_seen_q        <= 1'b0;
+            swd_switch_count_q       <= 4'b0;
+            swd_reset_high_tail_q    <= 1'b0;
+            swd_turnaround_done_q    <= 1'b0;
 
             tap_state_q              <= TAP_TEST_LOGIC_RESET;
             ir_q                     <= JTAG_IDCODE;
@@ -393,7 +463,14 @@ module m3_swj_dp #(
                 swd_write_kind_q       <= SWD_WRITE_NONE;
                 swd_ap_wait_q          <= 1'b0;
                 swd_start_gate_q       <= 1'b1;
-                select_q               <= 32'b0;
+                swd_ignore_next_high_q <= 1'b0;
+                swd_header_ready_q     <= 1'b0;
+                swd_switch_check_q     <= !swd_switch_seen_q;
+                swd_switch_ignore_q    <= 1'b0;
+                swd_switch_count_q     <= 4'b0;
+                swd_reset_high_tail_q  <= 1'b1;
+                swd_turnaround_done_q  <= 1'b0;
+                swd_shift_q            <= 8'b0;
             end
 
             // -----------------------------------------------------------------
@@ -403,24 +480,90 @@ module m3_swj_dp #(
                 case (swd_phase_q)
                     SWD_IDLE: begin
                         swd_oe_q <= 1'b0;
-                        if (swd_start_gate_q) begin
-                            if (!swdio_sync_q)
+                        if (swd_reset_high_tail_q) begin
+                            swd_shift_q        <= 8'b0;
+                            swd_bit_count_q    <= 4'b0;
+                            swd_header_ready_q <= 1'b0;
+                            if (!swdio_sample) begin
+                                // The first low after reset is the wire
+                                // delimiter, not a request bit. It is also the
+                                // first bit of the JTAG-to-SWD switch code.
+                                swd_reset_high_tail_q <= 1'b0;
                                 swd_start_gate_q <= 1'b0;
-                        end else if (swdio_sync_q) begin
-                            swd_shift_q     <= {7'b0, 1'b1};
-                            swd_bit_count_q <= 4'd1;
-                            swd_phase_q     <= SWD_REQUEST;
+                                if (swd_switch_check_q)
+                                    swd_switch_count_q <= 4'd1;
+                            end
+                        end else if (swd_switch_ignore_q) begin
+                            swd_shift_q             <= 8'b0;
+                            swd_switch_count_q      <= 4'b0;
+                        end else if (swd_switch_check_q) begin
+                            if (swdio_sample ==
+                                SWD_JTAG_TO_SWD[swd_switch_count_q]) begin
+                                if (swd_switch_count_q == 4'd15) begin
+                                    swd_switch_check_q  <= 1'b0;
+                                    swd_switch_ignore_q <= 1'b1;
+                                    swd_switch_seen_q   <= 1'b1;
+                                    swd_switch_count_q  <= 4'b0;
+                                    swd_shift_q         <= 8'b0;
+                                end else begin
+                                    swd_switch_count_q <=
+                                        swd_switch_count_q + 1'b1;
+                                end
+                            end else begin
+                                swd_switch_check_q <= 1'b0;
+                                swd_switch_count_q <= 4'b0;
+                                if ((swd_switch_count_q == 4'd2) &&
+                                    !swdio_sample) begin
+                                    // This was an idle-low followed by a
+                                    // request: start=1, APnDP=0.
+                                    swd_shift_q     <= 8'b0000_0001;
+                                    swd_bit_count_q <= 4'd2;
+                                    swd_phase_q     <= SWD_REQUEST;
+                                end else begin
+                                    swd_shift_q <=
+                                        swdio_sample ? {1'b1, 7'b0} : 8'b0;
+                                end
+                            end
+                        end else if (swd_ignore_next_high_q) begin
+                            // After target-driven read/ACK data, the first
+                            // high clock is the host turnaround. A host that
+                            // starts its next request immediately follows
+                            // with a high start bit on the next clock.
+                            swd_ignore_next_high_q <= 1'b0;
+                            swd_start_gate_q <= 1'b0;
+                            swd_shift_q <= 8'b0;
+                            swd_bit_count_q <= 4'b0;
+                            swd_header_ready_q <= 1'b0;
+                        end else if (swd_start_gate_q) begin
+                            swd_shift_q        <= 8'b0;
+                            swd_bit_count_q    <= 4'b0;
+                            swd_header_ready_q <= 1'b0;
+                            if (!swdio_sample) begin
+                                swd_start_gate_q <= 1'b0;
+                            end
+                        end else if (swdio_sample) begin
+                            swd_shift_q        <= 8'b0000_0001;
+                            swd_bit_count_q    <= 4'd1;
+                            swd_header_ready_q <= 1'b0;
+                            swd_start_gate_q   <= 1'b1;
+                            swd_phase_q        <= SWD_REQUEST;
                         end else begin
+                            swd_shift_q     <= 8'b0;
                             swd_bit_count_q <= 4'b0;
                         end
                     end
 
                     SWD_REQUEST: begin
-                        if (swd_bit_count_q < 4'd7) begin
+                        if (!swd_header_ready_q &&
+                            swd_bit_count_q < 4'd7) begin
                             swd_shift_q[swd_bit_count_q[2:0]] <=
-                                swdio_sync_q;
+                                swdio_sample;
                             swd_bit_count_q <= swd_bit_count_q + 1'b1;
+                        end else if (!swd_header_ready_q) begin
+                            swd_shift_q[7]     <= swdio_sample;
+                            swd_header_ready_q <= 1'b1;
                         end else begin
+                            swd_header_ready_q  <= 1'b0;
                             swd_request_ap_q    <= swd_candidate_ap;
                             swd_request_write_q <= swd_candidate_write;
                             swd_request_addr_q  <= swd_candidate_addr;
@@ -428,11 +571,19 @@ module m3_swj_dp #(
                             swd_data_index_q    <= 6'b0;
                             swd_write_kind_q    <= SWD_WRITE_NONE;
                             swd_oe_q            <= 1'b0;
-                            swd_phase_q         <= SWD_TURNAROUND;
 
                             if (!swd_request_valid) begin
-                                swd_ack_q <= SWD_ACK_FAULT;
+                                // A malformed request, including a bad parity
+                                // bit, receives no ACK. Return to idle and
+                                // resynchronize on the next low-to-high start.
+                                swd_shift_q          <= 8'b0;
+                                swd_bit_count_q      <= 4'b0;
+                                swd_start_gate_q     <= 1'b1;
+                                swd_turnaround_done_q <= 1'b0;
+                                swd_phase_q          <= SWD_IDLE;
                             end else if (!swd_candidate_ap) begin
+                                swd_turnaround_done_q <= 1'b1;
+                                swd_phase_q <= SWD_TURNAROUND;
                                 case (swd_candidate_addr)
                                     2'd0: begin
                                         swd_ack_q <= SWD_ACK_OK;
@@ -471,11 +622,43 @@ module m3_swj_dp #(
                                     end
                                 endcase
                             end else if ((select_q[31:24] != 8'b0) ||
-                                         (select_q[7:4] != 4'b0) ||
-                                         (swd_candidate_addr == 2'd2)) begin
+                                         (!swd_ap_bank_zero &&
+                                          !swd_ap_bank_one &&
+                                          !swd_ap_bank_info) ||
+                                         (swd_ap_bank_zero &&
+                                          (swd_candidate_addr == 2'd2))) begin
+                                swd_turnaround_done_q <= 1'b1;
+                                swd_phase_q <= SWD_TURNAROUND;
+                                swd_ack_q   <= SWD_ACK_FAULT;
+                                stickyerr_q <= 1'b1;
+                                rdbuff_q <= 32'b0;
+                                rdbuff_valid_q <= 1'b1;
+                            end else if (swd_ap_info_read) begin
+                                swd_turnaround_done_q <= 1'b1;
+                                swd_phase_q <= SWD_TURNAROUND;
+                                swd_ack_q  <= SWD_ACK_OK;
+                                if (swd_ap_idr_read) begin
+                                    swd_data_q <= AP_IDR_VALUE;
+                                    rdbuff_q <= AP_IDR_VALUE;
+                                end else if (swd_ap_base_read) begin
+                                    swd_data_q <= AP_BASE_VALUE;
+                                    rdbuff_q <= AP_BASE_VALUE;
+                                end else if (swd_ap_cfg_read) begin
+                                    swd_data_q <= AP_CFG_VALUE;
+                                    rdbuff_q <= AP_CFG_VALUE;
+                                end else begin
+                                    swd_data_q <= AP_BASE_HI_VALUE;
+                                    rdbuff_q <= AP_BASE_HI_VALUE;
+                                end
+                                rdbuff_valid_q <= 1'b1;
+                            end else if (swd_ap_bank_info) begin
+                                swd_turnaround_done_q <= 1'b1;
+                                swd_phase_q <= SWD_TURNAROUND;
                                 swd_ack_q   <= SWD_ACK_FAULT;
                                 stickyerr_q <= 1'b1;
                             end else if (swd_candidate_write) begin
+                                swd_turnaround_done_q <= 1'b1;
+                                swd_phase_q <= SWD_TURNAROUND;
                                 if (ap_busy || swd_ap_wait_q ||
                                     mem_response_valid) begin
                                     swd_ack_q <= SWD_ACK_WAIT;
@@ -486,6 +669,8 @@ module m3_swj_dp #(
                                         swd_candidate_addr;
                                 end
                             end else begin
+                                swd_turnaround_done_q <= 1'b1;
+                                swd_phase_q <= SWD_TURNAROUND;
                                 if (swd_ap_wait_q &&
                                     mem_response_valid &&
                                     (mem_response_addr ==
@@ -541,19 +726,63 @@ module m3_swj_dp #(
                     SWD_WRITE_DATA: begin
                         if (swd_data_index_q < 6'd32) begin
                             swd_write_data_q[swd_data_index_q[4:0]] <=
-                                swdio_sync_q;
+                                swdio_sample;
                             swd_data_index_q <= swd_data_index_q + 1'b1;
                         end else if (swd_data_index_q == 6'd32) begin
-                            swd_write_parity_q <= swdio_sync_q;
+                            swd_write_parity_q <= swdio_sample;
                             swd_data_index_q <= 6'd33;
-                        end else begin
-                            swd_oe_q <= 1'b0;
-                            swd_phase_q <= SWD_IDLE;
-
-                            if (^{swd_write_data_q, swd_write_parity_q})
+                            if (^{swd_write_data_q, swdio_sample})
                                 wdataerr_q <= 1'b1;
+                            else begin
+                                case (swd_write_kind_q)
+                                    SWD_WRITE_ABORT: begin
+                                        if (swd_write_data_q[0] ||
+                                            swd_write_data_q[2])
+                                            stickyerr_q <= 1'b0;
+                                        if (swd_write_data_q[0] ||
+                                            swd_write_data_q[3])
+                                            wdataerr_q <= 1'b0;
+                                        if (swd_write_data_q[0] ||
+                                            swd_write_data_q[4])
+                                            stickyorun_q <= 1'b0;
+                                    end
+
+                                    SWD_WRITE_CTRL: begin
+                                        csyspwrup_req_q <=
+                                            swd_write_data_q[30];
+                                        csyspwrup_ack_q <=
+                                            swd_write_data_q[30];
+                                        cdbgpwrup_req_q <=
+                                            swd_write_data_q[28];
+                                        cdbgpwrup_ack_q <=
+                                            swd_write_data_q[28];
+                                    end
+
+                                    SWD_WRITE_SELECT:
+                                        select_q <= swd_write_data_q;
+
+                                    SWD_WRITE_AP: begin
+                                        swd_mem_req_q <= 1'b1;
+                                        swd_mem_write_q <= 1'b1;
+                                        swd_mem_addr_q <=
+                                            swd_write_ap_addr_q;
+                                        swd_mem_wdata_q <=
+                                            swd_write_data_q;
+                                    end
+
+                                    default: begin end
+                                endcase
+                            end
                             swd_write_kind_q <= SWD_WRITE_NONE;
+                            swd_oe_q <= 1'b0;
+                            swd_start_gate_q <= 1'b0;
+                            swd_phase_q <= SWD_IDLE;
+                            swd_shift_q <= 8'b0;
                         end
+                    end
+
+                    SWD_WRITE_TURN: begin
+                        // Host turnaround between ACK and WDATA.
                     end
 
                     SWD_READ_DATA: begin
@@ -570,10 +799,16 @@ module m3_swj_dp #(
             if (swclk_fall) begin
                 case (swd_phase_q)
                     SWD_TURNAROUND: begin
-                        swd_oe_q <= 1'b1;
-                        swdio_out_q <= swd_ack_q[0];
-                        swd_ack_index_q <= 2'b0;
-                        swd_phase_q <= SWD_ACK;
+                        if (!swd_turnaround_done_q) begin
+                            // CMSIS-DAP owns a complete turnaround cycle before
+                            // sampling the first target-directed ACK bit.
+                            swd_turnaround_done_q <= 1'b1;
+                        end else begin
+                            swd_oe_q <= 1'b1;
+                            swdio_out_q <= swd_ack_q[0];
+                            swd_ack_index_q <= 2'b0;
+                            swd_phase_q <= SWD_ACK;
+                        end
                     end
 
                     SWD_ACK: begin
@@ -591,7 +826,7 @@ module m3_swj_dp #(
                                     if (swd_request_write_q) begin
                                         swd_oe_q <= 1'b0;
                                         swd_data_index_q <= 6'b0;
-                                        swd_phase_q <= SWD_WRITE_DATA;
+                                        swd_phase_q <= SWD_WRITE_TURN;
                                     end else begin
                                         swdio_out_q <= swd_data_q[0];
                                         swd_data_index_q <= 6'b0;
@@ -599,7 +834,9 @@ module m3_swj_dp #(
                                     end
                                 end else begin
                                     swd_oe_q <= 1'b0;
+                                    swd_ignore_next_high_q <= 1'b1;
                                     swd_phase_q <= SWD_IDLE;
+                                    swd_shift_q <= 8'b0;
                                 end
                             end
                         endcase
@@ -615,59 +852,18 @@ module m3_swj_dp #(
                             swd_data_index_q <= 6'd32;
                         end else begin
                             swd_oe_q <= 1'b0;
+                            swd_ignore_next_high_q <= 1'b1;
                             swd_phase_q <= SWD_IDLE;
+                            swd_shift_q <= 8'b0;
                         end
+                    end
+
+                    SWD_WRITE_TURN: begin
+                        swd_phase_q <= SWD_WRITE_DATA;
                     end
 
                     default: begin end
                 endcase
-            end
-
-            // A write is committed only after all data and the data-parity bit
-            // have been received. WDATAERR records a bad data phase.
-            if ((swd_phase_q == SWD_WRITE_DATA) &&
-                (swd_data_index_q == 6'd33) &&
-                swclk_rise) begin
-                if (!(^{swd_write_data_q, swd_write_parity_q})) begin
-                    case (swd_write_kind_q)
-                        SWD_WRITE_ABORT: begin
-                            if (swd_write_data_q[0] ||
-                                swd_write_data_q[2])
-                                stickyerr_q <= 1'b0;
-                            if (swd_write_data_q[0] ||
-                                swd_write_data_q[3])
-                                wdataerr_q <= 1'b0;
-                            if (swd_write_data_q[0] ||
-                                swd_write_data_q[4])
-                                stickyorun_q <= 1'b0;
-                        end
-
-                        SWD_WRITE_CTRL: begin
-                            csyspwrup_req_q <=
-                                swd_write_data_q[30];
-                            csyspwrup_ack_q <=
-                                swd_write_data_q[30];
-                            cdbgpwrup_req_q <=
-                                swd_write_data_q[28];
-                            cdbgpwrup_ack_q <=
-                                swd_write_data_q[28];
-                        end
-
-                        SWD_WRITE_SELECT:
-                            select_q <= swd_write_data_q;
-
-                        SWD_WRITE_AP: begin
-                            swd_mem_req_q <= 1'b1;
-                            swd_mem_write_q <= 1'b1;
-                            swd_mem_addr_q <= swd_write_ap_addr_q;
-                            swd_mem_wdata_q <= swd_write_data_q;
-                        end
-
-                        default: begin end
-                    endcase
-                end
-                swd_write_kind_q <= SWD_WRITE_NONE;
-                swd_phase_q <= SWD_IDLE;
             end
 
             // -----------------------------------------------------------------
@@ -789,10 +985,24 @@ module m3_swj_dp #(
                             end
                         end else if (ir_q == JTAG_APACC) begin
                             if ((select_q[31:24] != 8'b0) ||
-                                (select_q[7:4] != 4'b0) ||
+                                ((select_q[7:4] != 4'b0) &&
+                                 !(jtag_input_q[32] &&
+                                   (jtag_input_q[34:33] == 2'd3) &&
+                                   (select_q[7:4] == 4'hF))) ||
                                 (jtag_input_q[34:33] == 2'd2)) begin
                                 stickyerr_q <= 1'b1;
                                 jtag_read_ready_q <= 1'b0;
+                            end else if (jtag_input_q[32] &&
+                                         (jtag_input_q[34:33] == 2'd3) &&
+                                         (select_q[7:4] == 4'hF)) begin
+                                if (jtag_read_ready_q &&
+                                    (jtag_read_addr_q == 2'd3)) begin
+                                    jtag_read_ready_q <= 1'b0;
+                                end else begin
+                                    jtag_read_capture_q <= AP_IDR_VALUE;
+                                    jtag_read_addr_q <= 2'd3;
+                                    jtag_read_ready_q <= 1'b1;
+                                end
                             end else if (jtag_input_q[32]) begin
                                 if (jtag_read_ready_q &&
                                     (jtag_read_addr_q ==

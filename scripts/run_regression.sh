@@ -8,6 +8,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 output_dir="${TMPDIR:-/tmp}/m3_regression"
+ivl_dir="$repo_root/runtime/usr/lib/x86_64-linux-gnu/ivl"
 mkdir -p "$output_dir"
 
 mapfile -t rtl_sources < <(find rtl -type f -name '*.v' | sort)
@@ -38,6 +39,7 @@ tests=(
     tb_m3_apb_burst_adapter
     tb_m3_axi4_register_slave
     tb_m3_ahb_lite_bus
+    tb_m3_apb_to_ahb_lite
     tb_m3_ahb_peripherals
     tb_m3_uart
     tb_m3_qspi
@@ -47,6 +49,9 @@ tests=(
     tb_m3_trace_unit
     tb_m3_system_debug
     tb_m3_swj_dp
+    tb_m3_swd_sync
+    tb_m3_swd_request
+    tb_m3_debug_rom
     tb_root_basic
     tb_root_exception
     tb_root_irq
@@ -98,7 +103,7 @@ for top in "${tests[@]}"; do
 
     echo "RUN: $top"
     compile_log="$output_dir/${top}.compile.log"
-    if ! iverilog -g2005 -Wall -I rtl -I sim -I sim/debug -s "$top" \
+    if ! iverilog -B "$ivl_dir/" -g2005 -Wall -I rtl -I sim -I sim/debug -s "$top" \
         -o "$output_dir/${top}.vvp" \
         "${rtl_sources[@]}" sim/m3_memory_model.v \
         sim/m3_axi_memory_model.v sim/m3_axi_shared_memory_model.v \
@@ -150,9 +155,9 @@ for top in "${tests[@]}"; do
 
     run_log="$output_dir/${top}.run.log"
     if [[ ${#run_args[@]} -gt 0 ]]; then
-        vvp "$output_dir/${top}.vvp" "${run_args[@]}" >"$run_log" 2>&1
+        vvp -M"$ivl_dir" "$output_dir/${top}.vvp" "${run_args[@]}" >"$run_log" 2>&1
     else
-        vvp "$output_dir/${top}.vvp" >"$run_log" 2>&1
+        vvp -M"$ivl_dir" "$output_dir/${top}.vvp" >"$run_log" 2>&1
     fi
     run_status=$?
     cat "$run_log"

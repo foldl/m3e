@@ -15,6 +15,7 @@ if ! command -v vvp >/dev/null 2>&1; then
 fi
 
 out_dir="${TMPDIR:-/tmp}/m3e_unit_tests"
+ivl_dir="$repo_root/runtime/usr/lib/x86_64-linux-gnu/ivl"
 mkdir -p "$out_dir"
 
 run_test() {
@@ -23,8 +24,8 @@ run_test() {
     local output="$out_dir/$top.vvp"
 
     echo "== $top =="
-    iverilog -g2005 -Wall -I rtl -I sim/debug -s "$top" -o "$output" "$@"
-    if ! vvp "$output" | tee "$out_dir/$top.log"; then
+    iverilog -B "$ivl_dir/" -g2005 -Wall -I rtl -I sim/debug -s "$top" -o "$output" "$@"
+    if ! vvp -M"$ivl_dir" "$output" | tee "$out_dir/$top.log"; then
         echo "FAIL: $top simulator exited unsuccessfully" >&2
         exit 1
     fi
@@ -93,6 +94,8 @@ run_test tb_m3_ahb_lite_bus \
     rtl/bus/m3_ahb_lite_burst_master.v \
     rtl/memory/m3_ahb_lite_dual_port_ram.v \
     rtl/memory/m3_ahb_ram_storage_portable.v
+run_test tb_m3_apb_to_ahb_lite \
+    sim/bus/tb_m3_apb_to_ahb_lite.v rtl/bus/m3_apb_to_ahb_lite.v
 run_test tb_m3_fpb \
     sim/debug/tb_m3_fpb.v rtl/debug/m3_fpb.v
 run_test tb_m3_dwt \
@@ -105,6 +108,67 @@ run_test tb_m3_system_debug \
 run_test tb_m3_swj_dp \
     sim/debug/tb_m3_swj_dp.v sim/debug/m3_dap_apb_memory.v \
     rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_test tb_m3_swd_sync \
+    sim/debug/tb_m3_swd_sync.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_test tb_m3_swd_request \
+    sim/debug/tb_m3_swd_request.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_test tb_m3_debug_rom \
+    sim/debug/tb_m3_debug_rom.v rtl/debug/m3_debug_rom.v
+
+run_hw_timing_test() {
+    local top="$1"
+    shift
+    local output="$out_dir/${top}_hw_timing.vvp"
+
+    echo "== $top (13.5 MHz / 100 kHz timing) =="
+    iverilog -B "$ivl_dir/" -g2005 -Wall -DSWD_HARDWARE_TIMING \
+        -I rtl -I sim/debug -s "$top" -o "$output" "$@"
+    if ! vvp -M"$ivl_dir" "$output" | tee "$out_dir/${top}_hw_timing.log"; then
+        echo "FAIL: $top hardware-timing simulator failed" >&2
+        exit 1
+    fi
+    if ! grep -q "PASS:" "$out_dir/${top}_hw_timing.log" ||
+       grep -q "FAIL:" "$out_dir/${top}_hw_timing.log"; then
+        echo "FAIL: $top hardware-timing test did not report a clean PASS" >&2
+        exit 1
+    fi
+}
+
+run_hw_timing_late_test() {
+    local top="$1"
+    shift
+    local output="$out_dir/${top}_hw_timing_late.vvp"
+
+    echo "== $top (13.5 MHz / 100 kHz late-data timing) =="
+    iverilog -B "$ivl_dir/" -g2005 -Wall -DSWD_HARDWARE_TIMING \
+        -DSWD_LATE_DATA -I rtl -I sim/debug -s "$top" -o "$output" "$@"
+    if ! vvp -M"$ivl_dir" "$output" \
+        | tee "$out_dir/${top}_hw_timing_late.log"; then
+        echo "FAIL: $top late-data hardware-timing simulator failed" >&2
+        exit 1
+    fi
+    if ! grep -q "PASS:" "$out_dir/${top}_hw_timing_late.log" ||
+       grep -q "FAIL:" "$out_dir/${top}_hw_timing_late.log"; then
+        echo "FAIL: $top late-data test did not report a clean PASS" >&2
+        exit 1
+    fi
+}
+
+run_hw_timing_test tb_m3_swj_dp \
+    sim/debug/tb_m3_swj_dp.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_hw_timing_test tb_m3_swd_sync \
+    sim/debug/tb_m3_swd_sync.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_hw_timing_test tb_m3_swd_request \
+    sim/debug/tb_m3_swd_request.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+run_hw_timing_late_test tb_m3_swd_sync \
+    sim/debug/tb_m3_swd_sync.v sim/debug/m3_dap_apb_memory.v \
+    rtl/debug/m3_swj_dp.v rtl/debug/m3_mem_ap.v
+
 run_test tb_m3_uart \
     sim/peripherals/tb_m3_uart.v rtl/peripherals/m3_uart.v
 run_test tb_m3_qspi \

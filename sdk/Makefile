@@ -10,7 +10,7 @@ CC := $(CROSS_COMPILE)gcc
 OBJCOPY := $(CROSS_COMPILE)objcopy
 SIZE := $(CROSS_COMPILE)size
 PYTHON ?= python3
-SYSCLK_HZ ?= 27000000UL
+SYSCLK_HZ ?= 13500000UL
 
 ifeq ($(strip $(CMSIS_DIR)),)
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
@@ -32,6 +32,7 @@ APP_SOURCES := $(wildcard $(APP_DIR)/*.c)
 APP_OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(APP_SOURCES:.c=.o)))
 SDK_OBJECTS := $(BUILD_DIR)/startup_cortex_m3.o \
 	$(BUILD_DIR)/system_m3e.o \
+	$(BUILD_DIR)/m3e_spi.o \
 	$(BUILD_DIR)/m3e_uart.o
 OBJECTS := $(SDK_OBJECTS) $(APP_OBJECTS)
 CONFIG_STAMP := $(BUILD_DIR)/.build-config
@@ -56,6 +57,9 @@ $(BUILD_DIR)/system_m3e.o: src/system_m3e.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/m3e_uart.o: src/m3e_uart.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/m3e_spi.o: src/m3e_spi.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(APP_DIR)/%.c | $(BUILD_DIR)
