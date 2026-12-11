@@ -22,4 +22,5 @@ vvp sim/out/tb_cortex_m3_core.vvp \
     "+MEMFILE=$repo_root/scripts/smoke.hex" \
     "+EXPECT_FETCH_ADDR=8" \
     "+MAX_CYCLES=2000" \
-    "+FAIL_ON_LOCKUP=1"
+    "+FAIL_ON_LOCKUP=1" \
+    "+TEST_SYSRESET=1"

@@ -41,6 +41,8 @@ module tb_m3_scs;
     wire [15:0] active_irq;
     wire [127:0] irq_priority_flat;
     wire        sysresetreq;
+    wire        vectreset;
+    wire        processor_reset;
     wire        sleeponexit;
     wire        sleepdeep;
     wire [23:0] systick_current;
@@ -89,6 +91,8 @@ module tb_m3_scs;
         .active_irq(active_irq),
         .irq_priority_flat(irq_priority_flat),
         .sysresetreq(sysresetreq),
+        .vectreset(vectreset),
+        .processor_reset(processor_reset),
         .sleeponexit(sleeponexit),
         .sleepdeep(sleepdeep),
         .systick_current(systick_current)
@@ -161,7 +165,32 @@ module tb_m3_scs;
         #1 check_word(32'h0000_0000, sysresetreq, "bad AIRCR key ignored");
         scs_write(12'hD0C, 32'h05FA_0004);
         #1 check_word(32'h0000_0001, sysresetreq, "AIRCR reset request");
-        scs_write(12'hD0C, 32'h05FA_0000);
+        #1 check_word(32'h0000_0001, processor_reset,
+                      "SYSRESETREQ drives processor reset");
+        @(negedge clk);
+        #1 check_word(32'h0000_0000, sysresetreq,
+                      "SYSRESETREQ self-clears");
+        #1 check_word(32'h0000_0000, processor_reset,
+                      "processor reset self-clears");
+        #1 check_word(32'h0000_0000, vtor,
+                      "SYSRESETREQ clears VTOR");
+
+        scs_write(12'hD08, 32'h2000_1001);
+        scs_write(12'hD0C, 32'h05FA_0001);
+        #1 check_word(32'h0000_0001, vectreset,
+                      "AIRCR VECTRESET request");
+        #1 check_word(32'h0000_0001, processor_reset,
+                      "VECTRESET drives processor reset");
+        #1 check_word(32'h0000_0000, sysresetreq,
+                      "VECTRESET does not request SYSRESETREQ");
+        @(negedge clk);
+        #1 check_word(32'h0000_0000, vectreset,
+                      "VECTRESET self-clears");
+        #1 check_word(32'h0000_0000, processor_reset,
+                      "processor reset self-clears after VECTRESET");
+        #1 check_word(32'h2000_1000, vtor,
+                      "VECTRESET preserves SCS state");
+        scs_write(12'hD08, 32'h0000_0000);
 
         scs_write(12'h100, 32'h0000_0005);
         #1 check_word(32'h0000_0005, enabled_irq, "NVIC enable through SCS");

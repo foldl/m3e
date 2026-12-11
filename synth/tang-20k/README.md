@@ -73,13 +73,13 @@ Assigned board pins are:
 | `reset_n` | T5 |
 | `uart_txd` | M11 |
 | `uart_rxd` | T13 |
-| `qspi_sclk` | T6 |
-| `qspi_cs_n` | T7 |
-| `qspi_io[0]` / MOSI | P6 |
+| `qspi_sclk` | T7 |
+| `qspi_cs_n` | P8 |
+| `qspi_io[0]` / MOSI | T6 |
 | `qspi_io[1]` / MISO | R8 |
-| `qspi_io[2]` | P8 |
-| `qspi_io[3]` | T9 |
-| `swclk` | T8 |
+| `qspi_io[2]` | P6 |
+| `qspi_io[3]` | T8 |
+| `swclk` | T9 |
 | `swdio` | P9 |
 | `status_led[3:0]` | N16, N14, L14, L16 (debug PC[3:0]) |
 | `debug[7:0]` | N8, N7, D11, B11, C12, A14, A15, E15 |
@@ -117,11 +117,11 @@ The assigned board pins are declared in `src/m3e.cst`. The timing constraints
 in `src/m3e.sdc` define both the 27 MHz board oscillator and the generated
 13.5 MHz system clock.
 
-With Gowin 1.9.12.04, the AHB/SPI/SWD build uses 15,117 logic cells
-(14,090 LUTs and 979 ALUs), 4,615 registers, and 16 of 46 BSRAM blocks.
+With Gowin 1.9.12.04, the AHB/SPI/SWD build uses 15,452 logic cells
+(14,424 LUTs and 980 ALUs), 4,617 registers, and 16 of 46 BSRAM blocks.
 Synthesis, placement, routing, and bitstream generation complete without
 warnings. The generated 13.5 MHz system clock has zero setup/hold violations
-and reports an Fmax of 14.061 MHz.
+and reports an Fmax of 16.176 MHz.
 
 The reduced feature set is selected in `src/m3e_top.v`:
 
@@ -140,17 +140,22 @@ CPU path reaches them directly rather than tunneling through APB.
 
 `CONTROL.SPI_4WIRE=1` selects conventional SPI on the same six-pin header:
 P6 is MOSI, R8 is MISO, T6 is SCLK, and T7 is CS_n. The SDK exposes this mode
-through `m3e/spi.h`. SWD uses T8/P9 and exposes the educational SWJ-DP and
+through `m3e/spi.h`. SWD uses T9/P9 and exposes the educational SWJ-DP and
 MEM-AP debug path to CoreDebug and SCS.
 
 The SWD pins are in bank 3, whose board `VCCO3` rail is 3.3 V. The SWD pins are
 therefore constrained as `LVCMOS33`; a normal 3.3 V-referenced CMSIS-DAP probe
 can be connected directly.
 
+For bring-up, set `m3e_top.DAP_UART_MONITOR=1` to temporarily replace the
+application UART with a 115200-baud diagnostic stream. It emits
+`A5 <dap_debug_state> <phase-history> 5A` frames, where bits 1-6 of the history
+byte record every SWD phase reached since reset. The parameter defaults to `0`.
+
 Run the focused Thumb-2 UART SoC simulation from WSL:
 
 ```bash
-cd /mnt/c/projects/fpga/m3e
+cd "$(git rev-parse --show-toplevel)"
 ./scripts/run_tang_sim.sh
 ```
 

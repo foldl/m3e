@@ -3,14 +3,27 @@
 
 from __future__ import annotations
 
+import argparse
+import os
 import time
 
 import pylink
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--serial",
+        default=os.environ.get("JLINK_SERIAL"),
+        help="J-Link serial number; defaults to JLINK_SERIAL or probe auto-selection",
+    )
+    args = parser.parse_args()
+
     link = pylink.JLink()
-    link.open(serial_no=180100254)
+    if args.serial:
+        link.open(serial_no=int(args.serial, 0))
+    else:
+        link.open()
     try:
         link.set_tif(pylink.enums.JLinkInterfaces.SWD)
         link.set_speed(100)

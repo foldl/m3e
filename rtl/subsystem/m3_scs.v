@@ -49,12 +49,17 @@ module m3_scs (
     output wire [15:0]  active_irq,
     output wire [127:0] irq_priority_flat,
     output wire         sysresetreq,
+    output wire         vectreset,
+    output wire         processor_reset,
     output wire         sleeponexit,
     output wire         sleepdeep,
     output wire [23:0]  systick_current
 );
     reg [31:0] vtor_q;
     reg [31:0] aircr_q;
+    reg        sysresetreq_q;
+    reg        vectreset_q;
+    reg        processor_reset_q;
     reg [31:0] scr_q;
     reg [31:0] ccr_q;
     reg [31:0] shpr1_q;
@@ -81,6 +86,7 @@ module m3_scs (
     wire [31:0] nvic_read_data;
     wire [31:0] systick_read_data;
     wire [31:0] vect_pending;
+    wire        scs_reset_n = reset_n && !sysresetreq_q;
 
     assign vtor = vtor_q;
     assign shpr1 = shpr1_q;
@@ -95,7 +101,9 @@ module m3_scs (
     assign memfault_pending = shcsr_q[13];
     assign svcall_pending = svcall_pending_q;
     assign pendsv_pending = pendsv_pending_q;
-    assign sysresetreq = aircr_q[2];
+    assign sysresetreq = sysresetreq_q;
+    assign vectreset = vectreset_q;
+    assign processor_reset = processor_reset_q;
     assign sleeponexit = scr_q[1];
     assign sleepdeep = scr_q[2];
 
@@ -110,7 +118,7 @@ module m3_scs (
 
     m3_nvic nvic (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(scs_reset_n),
         .irq(irq),
         .write_enable(nvic_write),
         .register_offset(register_offset),
@@ -131,7 +139,7 @@ module m3_scs (
 
     m3_systick systick (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(scs_reset_n),
         .write_enable(systick_write),
         .register_offset(register_offset[3:0]),
         .write_data(write_data),
@@ -171,7 +179,7 @@ module m3_scs (
                 };
                 12'hD08: read_data = vtor_q;
                 12'hD0C: read_data = {aircr_q[31:16], 5'b0,
-                                      aircr_q[10:8], 3'b0, aircr_q[2], 2'b0};
+                                      aircr_q[10:8], 5'b0};
                 12'hD10: read_data = scr_q & 32'h0000_0016;
                 12'hD14: read_data = ccr_q;
                 12'hD18: read_data = shpr1_q;
@@ -193,6 +201,9 @@ module m3_scs (
         if (!reset_n) begin
             vtor_q             <= 32'b0;
             aircr_q            <= 32'b0;
+            sysresetreq_q      <= 1'b0;
+            vectreset_q        <= 1'b0;
+            processor_reset_q  <= 1'b0;
             scr_q              <= 32'b0;
             ccr_q              <= 32'h0000_0200; // STKALIGN reset to eight
             shpr1_q            <= 32'b0;
@@ -209,7 +220,35 @@ module m3_scs (
             hardfault_pending_q <= 1'b0;
             svcall_pending_q   <= 1'b0;
             pendsv_pending_q   <= 1'b0;
+        end else if (sysresetreq_q) begin
+            // SYSRESETREQ clears system-control and NVIC state while keeping
+            // the external debug transport accessible.
+            vtor_q             <= 32'b0;
+            aircr_q            <= 32'b0;
+            sysresetreq_q      <= 1'b0;
+            vectreset_q        <= 1'b0;
+            processor_reset_q  <= 1'b0;
+            scr_q              <= 32'b0;
+            ccr_q              <= 32'h0000_0200;
+            shpr1_q            <= 32'b0;
+            shpr2_q            <= 32'b0;
+            shpr3_q            <= 32'b0;
+            shcsr_q            <= 32'b0;
+            cfsr_q             <= 32'b0;
+            hfsr_q             <= 32'b0;
+            mmfar_q            <= 32'b0;
+            bfar_q             <= 32'b0;
+            afsr_q             <= 32'b0;
+            actlr_q            <= 32'b0;
+            nmi_pending_q      <= 1'b0;
+            hardfault_pending_q <= 1'b0;
+            svcall_pending_q   <= 1'b0;
+            pendsv_pending_q   <= 1'b0;
         end else begin
+            sysresetreq_q <= 1'b0;
+            vectreset_q   <= 1'b0;
+            processor_reset_q <= 1'b0;
+
             cfsr_q[7:0] <= (cfsr_set[7:0] |
                             (mmfar_set_valid ? 8'h80 : 8'h00)) |
                            (cfsr_q[7:0] &
@@ -268,7 +307,12 @@ module m3_scs (
                     12'hD0C: begin
                         if (write_data[31:16] == 16'h05FA) begin
                             aircr_q[10:8] <= write_data[10:8];
-                            aircr_q[2]    <= write_data[2];
+                            if (write_data[2])
+                                sysresetreq_q <= 1'b1;
+                            if (write_data[0])
+                                vectreset_q <= 1'b1;
+                            if (write_data[2] || write_data[0])
+                                processor_reset_q <= 1'b1;
                         end
                     end
                     12'hD10: scb_write_scr(write_data, write_strobes);

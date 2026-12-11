@@ -169,7 +169,10 @@ The `make test-unit` flow covers:
 - GPIO pad direction, atomic aliases, write strobes, edge status, and
   interrupts;
 - DWT, FPB, trace queue, and system-debug register integration; and
-- SWD/JTAG SWJ-DP framing, DP/AP accesses, APB waits/errors, and sticky status.
+- SWD/JTAG SWJ-DP framing, DP/AP accesses, posted AP block reads, APB
+  waits/errors, and sticky status.
+- `SYSRESETREQ` and `VECTRESET` processor restart through the reset vector,
+  including the pyOCD default reset and `sw_core` reset paths.
 - SWD synchronization stress plus hard-coded raw request vectors for DPIDR,
   CTRL/STAT, SELECT, and AP DRW read/write parity and direction.
 

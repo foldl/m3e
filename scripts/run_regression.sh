@@ -126,6 +126,7 @@ for top in "${tests[@]}"; do
                 "+EXPECT_FETCH_ADDR=8"
                 "+MAX_CYCLES=2000"
                 "+FAIL_ON_LOCKUP=1"
+                "+TEST_SYSRESET=1"
             )
             ;;
         tb_m3_soc)

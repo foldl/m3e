@@ -293,6 +293,7 @@ module m3_swj_dp #(
     reg [2:0]  swd_write_kind_q;
     reg [1:0]  swd_write_ap_addr_q;
     reg        swd_ap_wait_q;
+    reg        swd_ap_post_accepted_q;
     reg [1:0]  swd_ap_expected_addr_q;
     reg        swd_start_gate_q;
     reg        swd_ignore_next_high_q;
@@ -418,6 +419,7 @@ module m3_swj_dp #(
             swd_write_kind_q         <= SWD_WRITE_NONE;
             swd_write_ap_addr_q      <= 2'b0;
             swd_ap_wait_q            <= 1'b0;
+            swd_ap_post_accepted_q   <= 1'b0;
             swd_ap_expected_addr_q   <= 2'b0;
             swd_start_gate_q         <= 1'b1;
             swd_ignore_next_high_q   <= 1'b0;
@@ -457,11 +459,14 @@ module m3_swj_dp #(
             // SWD line reset abandons serial framing and the current AP read
             // wait, but preserves power state and sticky status.
             if (swd_line_reset_pulse) begin
+                if (mem_response_valid)
+                    swd_mem_ack_q <= 1'b1;
                 swd_phase_q            <= SWD_IDLE;
                 swd_oe_q               <= 1'b0;
                 swd_bit_count_q        <= 4'b0;
                 swd_write_kind_q       <= SWD_WRITE_NONE;
                 swd_ap_wait_q          <= 1'b0;
+                swd_ap_post_accepted_q <= 1'b0;
                 swd_start_gate_q       <= 1'b1;
                 swd_ignore_next_high_q <= 1'b0;
                 swd_header_ready_q     <= 1'b0;
@@ -617,7 +622,28 @@ module m3_swj_dp #(
                                             swd_ack_q <= SWD_ACK_FAULT;
                                         end else begin
                                             swd_ack_q <= SWD_ACK_OK;
-                                            swd_data_q <= rdbuff_q;
+                                            // RDBUFF drains the final posted AP
+                                            // read and returns its completed
+                                            // result.
+                                            swd_data_q <=
+                                                (swd_ap_wait_q &&
+                                                 mem_response_valid &&
+                                                 (mem_response_addr ==
+                                                  swd_ap_expected_addr_q)) ?
+                                                mem_access_rdata : rdbuff_q;
+                                            if (swd_ap_wait_q &&
+                                                mem_response_valid &&
+                                                (mem_response_addr ==
+                                                 swd_ap_expected_addr_q)) begin
+                                                rdbuff_q <= mem_access_rdata;
+                                                rdbuff_valid_q <= 1'b1;
+                                                swd_mem_ack_q <= 1'b1;
+                                                swd_ap_wait_q <= 1'b0;
+                                                swd_ap_post_accepted_q <= 1'b0;
+                                                swd_ap_expected_addr_q <= 2'b0;
+                                                if (mem_response_error)
+                                                    stickyerr_q <= 1'b1;
+                                            end
                                         end
                                     end
                                 endcase
@@ -661,7 +687,25 @@ module m3_swj_dp #(
                                 swd_phase_q <= SWD_TURNAROUND;
                                 if (ap_busy || swd_ap_wait_q ||
                                     mem_response_valid) begin
-                                    swd_ack_q <= SWD_ACK_WAIT;
+                                    if (swd_ap_wait_q &&
+                                        mem_response_valid &&
+                                        (mem_response_addr ==
+                                         swd_ap_expected_addr_q)) begin
+                                        // A host may continue with a write
+                                        // without explicitly draining RDBUFF.
+                                        // Discard the completed posted read so
+                                        // the write cannot deadlock behind it.
+                                        swd_ack_q <= SWD_ACK_OK;
+                                        swd_write_kind_q <= SWD_WRITE_AP;
+                                        swd_write_ap_addr_q <=
+                                            swd_candidate_addr;
+                                        swd_mem_ack_q <= 1'b1;
+                                        swd_ap_wait_q <= 1'b0;
+                                        swd_ap_post_accepted_q <= 1'b0;
+                                        swd_ap_expected_addr_q <= 2'b0;
+                                    end else begin
+                                        swd_ack_q <= SWD_ACK_WAIT;
+                                    end
                                 end else begin
                                     swd_ack_q             <= SWD_ACK_OK;
                                     swd_write_kind_q      <= SWD_WRITE_AP;
@@ -675,16 +719,28 @@ module m3_swj_dp #(
                                     mem_response_valid &&
                                     (mem_response_addr ==
                                      swd_ap_expected_addr_q)) begin
-                                    swd_mem_ack_q <= 1'b1;
-                                    swd_ap_wait_q <= 1'b0;
-                                    if (mem_response_error) begin
-                                        swd_ack_q   <= SWD_ACK_FAULT;
-                                        stickyerr_q <= 1'b1;
+                                    // AP reads are posted. Preserve the first
+                                    // completed result for the next logical AP
+                                    // read, then consume it while posting the
+                                    // following read. This is the sequence used
+                                    // by CMSIS-DAP block reads.
+                                    swd_ack_q  <= SWD_ACK_OK;
+                                    swd_data_q <= mem_access_rdata;
+                                    if (!swd_ap_post_accepted_q) begin
+                                        swd_ap_post_accepted_q <= 1'b1;
                                     end else begin
-                                        swd_ack_q  <= SWD_ACK_OK;
-                                        swd_data_q <= mem_access_rdata;
-                                        rdbuff_q   <= mem_access_rdata;
+                                        rdbuff_q <= mem_access_rdata;
                                         rdbuff_valid_q <= 1'b1;
+                                        swd_mem_ack_q <= 1'b1;
+                                        if (mem_response_error)
+                                            stickyerr_q <= 1'b1;
+                                        swd_mem_req_q <= 1'b1;
+                                        swd_mem_write_q <= 1'b0;
+                                        swd_mem_addr_q <=
+                                            swd_candidate_addr;
+                                        swd_ap_wait_q <= 1'b1;
+                                        swd_ap_expected_addr_q <=
+                                            swd_candidate_addr;
                                     end
                                 end else if (swd_ap_wait_q ||
                                              ap_busy ||

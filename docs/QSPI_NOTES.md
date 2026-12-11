@@ -196,9 +196,9 @@ conventional 4-wire SPI devices on the Tang QSPI header:
 
 | Signal | Tang pin | Controller lane |
 |---|---|---|
-| SCLK | T6 | `spi_sclk` |
-| CS_n | T7 | `spi_cs_n` |
-| MOSI | P6 | IO0 output |
+| SCLK | T7 | `spi_sclk` |
+| CS_n | P8 | `spi_cs_n` |
+| MOSI | T6 | IO0 output |
 | MISO | R8 | IO1 input |
 
 The command engine has readable `ST_SETUP`, `ST_LEAD`, and `ST_TRAIL` clocking

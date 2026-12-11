@@ -18,8 +18,8 @@ data AHB master.
 
 The QSPI controller also provides conventional 4-wire SPI when
 `CONTROL.SPI_4WIRE=1`: IO0 is MOSI and IO1 is MISO. On Tang this maps to
-P6/T6/T7/R8 for MOSI/SCLK/CS_n/MISO, while IO2 and IO3 remain available for
-quad transfers. Physical SWD is enabled on SWCLK=T8 and SWDIO=P9.
+T6/T7/P8/R8 for MOSI/SCLK/CS_n/MISO, while IO2 and IO3 remain available for
+quad transfers. Physical SWD is enabled on SWCLK=T9 and SWDIO=P9.
 
 ## Bus subset
 

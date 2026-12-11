@@ -518,6 +518,8 @@ module tb_m3_soc;
                          value, ack);
                 failures = failures + 1;
             end
+            // Drain the final posted AP read before switching transports.
+            swd_dp_read(2'd3, value, ack);
         end
     endtask
 
@@ -571,8 +573,10 @@ module tb_m3_soc;
                 spin = spin + 1;
             end
             if (!value[17] || !core_halted) begin
-                $display("FAIL: SoC JTAG DAP did not halt core DHCSR=%08h",
-                         value);
+                $display(
+                    "FAIL: SoC JTAG DAP did not halt core DHCSR=%08h exec_reset_n=%b sysreset=%b vectreset=%b",
+                    value, dut.cpu.execution_reset_n,
+                    dut.cpu.scs_sysresetreq, dut.cpu.scs_vectreset);
                 failures = failures + 1;
             end
 

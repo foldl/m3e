@@ -100,11 +100,12 @@ $env:CMSIS_DIR = "<CMSIS>\Include"
 .\synth\z7020\build_firmware.ps1
 ```
 
-The project includes the Vivado regression and implementation flow. COM4 has
-been verified at 115200 8N1, and the current implementation closes timing with
-WNS `+13.119 ns`. The hardware flow loads the bitstream into volatile FPGA
-configuration RAM through JTAG; it does not program QSPI flash. See the
-[Zynq-7020 guide](synth/z7020/README.md) for all commands and pin details.
+The project includes the Vivado regression and implementation flow. The UART
+path has been verified at 115200 8N1, and the current implementation closes
+timing with WNS `+13.119 ns`. The hardware flow loads the bitstream into
+volatile FPGA configuration RAM through JTAG; it does not program QSPI flash.
+See the [Zynq-7020 guide](synth/z7020/README.md) for all commands and pin
+details.
 
 ## Requirements
 

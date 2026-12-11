@@ -114,7 +114,7 @@ The firmware prints only once after each configuration:
 
 ```powershell
 .\synth\z7020\capture_uart.ps1 `
-    -PortName COM4 -BaudRate 115200 -TimeoutSeconds 30
+    -PortName "<serial-port>" -BaudRate 115200 -TimeoutSeconds 30
 ```
 
 The expected output is exactly:

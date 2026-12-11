@@ -40,6 +40,7 @@ module tb_m3_swj_dp;
     integer scan_index;
     reg [31:0] read_value;
     reg [31:0] read_value_2;
+    reg [31:0] block_expected [0:11];
     reg [2:0] ack;
     reg parity_ok;
     reg [34:0] jtag_input;
@@ -223,6 +224,81 @@ module tb_m3_swj_dp;
         swd_dp_read(2'd3, read_value, ack);
         check_value(32'hCAFE_BABE, read_value, "SWD RDBUFF");
 
+        // CMSIS-DAP posts AP reads. The first AP read in the command opens the
+        // memory transfer; the next AP read returns that result and posts the
+        // following transfer; RDBUFF drains the final posted result.
+        swd_ap_write(2'd1, 32'h2000_0004, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD block-read TAR write ACK");
+        swd_ap_write(2'd3, 32'h1357_9BDF, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD block-read second data write ACK");
+        wait_for_ap_idle;
+        swd_ap_write(2'd0, 32'h2000_0052, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD block-read CSW write ACK");
+        swd_ap_write(2'd1, 32'h2000_0000, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD block-read base TAR write ACK");
+
+        swd_ap_read_poll(2'd3, read_value, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "CMSIS-DAP first posted AP read ACK");
+        check_value(32'hCAFE_BABE, read_value,
+                    "CMSIS-DAP discarded first posted result");
+        swd_ap_read_poll(2'd3, read_value, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "CMSIS-DAP second posted AP read ACK");
+        check_value(32'hCAFE_BABE, read_value,
+                    "CMSIS-DAP first block word");
+        swd_dp_read(2'd3, read_value, ack);
+        check_value(32'h1357_9BDF, read_value,
+                    "CMSIS-DAP second block word through RDBUFF");
+        if (read_value !== 32'h1357_9BDF)
+            $display(
+                "STATE wait=%b accepted=%b response=%b addr=%0d expected=%0d rdbuff=%08h TAR=%08h",
+                dut.swd_ap_wait_q, dut.swd_ap_post_accepted_q,
+                dut.mem_response_valid, dut.mem_response_addr,
+                dut.swd_ap_expected_addr_q, dut.rdbuff_q, dut.mem_ap.tar_q);
+
+        // Exercise the same longer posted-read batch used for a CoreSight
+        // component-ID block.
+        swd_ap_write(2'd0, 32'h2000_0052, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD long block CSW write ACK");
+        swd_ap_write(2'd1, 32'h2000_0000, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD long block TAR write ACK");
+        for (scan_index = 0; scan_index < 12; scan_index = scan_index + 1) begin
+            block_expected[scan_index] = 32'hA5A5_0000 + scan_index;
+            swd_ap_write(2'd3, block_expected[scan_index], ack);
+            check_value(32'h0000_0001, {29'b0, ack},
+                        "SWD long block data write ACK");
+            wait_for_ap_idle;
+        end
+        swd_ap_write(2'd1, 32'h2000_0000, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD long block base TAR write ACK");
+        swd_ap_read_poll(2'd3, read_value, ack);
+        check_value(block_expected[0], read_value,
+                    "CMSIS-DAP long block discarded post");
+        for (scan_index = 0; scan_index < 11;
+             scan_index = scan_index + 1) begin
+            swd_ap_read_poll(2'd3, read_value, ack);
+            check_value(block_expected[scan_index], read_value,
+                        "CMSIS-DAP long block word");
+        end
+        swd_dp_read(2'd3, read_value, ack);
+        check_value(block_expected[11], read_value,
+                    "CMSIS-DAP long block RDBUFF word");
+
+        swd_ap_write(2'd0, 32'h2000_0042, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD restore CSW ACK");
+        swd_ap_write(2'd1, 32'h2000_0000, ack);
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD restore TAR ACK");
+
         // An unsupported APSEL must clear the posted AP result so discovery
         // terminates instead of seeing AP0's IDR again.
         swd_dp_write(2'd2, 32'h0100_00F0);
@@ -251,7 +327,8 @@ module tb_m3_swj_dp;
         swd_idle(2);
 
         swd_ap_read_poll(2'd3, read_value, ack);
-        check_value(32'h0000_0004, {29'b0, ack}, "SWD APB read error ACK");
+        check_value(32'h0000_0001, {29'b0, ack},
+                    "SWD APB posted read error ACK");
         swd_dp_read(2'd1, read_value, ack);
         check_value(32'h0000_0080, read_value & 32'h0000_0080,
                     "SWD STICKYERR after read fault");

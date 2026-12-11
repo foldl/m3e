@@ -4,7 +4,8 @@
 // Pin locations are intentionally omitted so board constraints can be
 // supplied independently in a .cst file.
 module m3e_top #(
-    parameter integer RAM_BYTES = 32768
+    parameter integer RAM_BYTES = 32768,
+    parameter integer DAP_UART_MONITOR = 0
 ) (
     input  wire        clk,
     input  wire        reset_n,
@@ -74,6 +75,8 @@ module m3e_top #(
     wire [3:0]  qspi_io_oe;
     wire [3:0]  qspi_io_in;
     wire        clk_sys;
+    wire        soc_uart_txd;
+    wire        monitor_uart_txd;
 
     wire        dap_ap_busy;
     wire [7:0]  dap_debug_state;
@@ -177,6 +180,22 @@ module m3e_top #(
     // Permanent DAP diagnostic build. D1-D3=ACK[0:2],
     // D5-D7=SWD phase[2:0].
     assign debug = dap_debug_state;
+
+    generate
+        if (DAP_UART_MONITOR) begin : dap_uart_diag
+            assign uart_txd = monitor_uart_txd;
+
+            m3_dap_uart_monitor uart_monitor (
+                .clk(clk_sys),
+                .reset_n(sys_reset_n),
+                .dap_state(dap_debug_state),
+                .uart_txd(monitor_uart_txd)
+            );
+        end else begin : soc_uart
+            assign uart_txd = soc_uart_txd;
+            assign monitor_uart_txd = 1'b1;
+        end
+    endgenerate
 
     cortex_m3_soc #(
         .ENABLE_MPU(1'b0),
@@ -288,7 +307,7 @@ module m3e_top #(
         .m_apb_prdata(apb_prdata),
         .m_apb_pslverr(apb_pslverr),
 
-        .uart_txd(uart_txd),
+        .uart_txd(soc_uart_txd),
         .uart_rxd(uart_rxd),
         .uart_irq(uart_irq),
 

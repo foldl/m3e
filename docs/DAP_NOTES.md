@@ -182,10 +182,23 @@ bit 7  Park = 1
   data transitions that occur very close to SWCLK while retaining CMSIS-DAP
   compatibility. Target-driven ACK and read-data transitions remain tied to
   the detected falling edge.
-- AP reads are posted. The DAP mirrors AP register reads into `RDBUFF` so
-  debuggers that discard the first posted AP result can obtain it through
-  `RDBUFF`. Unsupported APSEL reads clear the posted result to zero so AP
-  discovery terminates at AP1.
+- The optional `m3e_top.DAP_UART_MONITOR` parameter replaces the application
+  UART with a 115200-baud `A5 state phase-history 5A` diagnostic stream. Its
+  history byte records line reset and every SWD phase reached since reset. Keep
+  the parameter at its default `0` for normal firmware operation.
+- AP reads are posted. After the initial WAIT retry, a completed result remains
+  posted until the next AP read. Each subsequent AP read returns that result and
+  posts the following transfer; a final `RDBUFF` read drains and returns the
+  last transfer. This matches the block-read sequence emitted by CMSIS-DAP,
+  where only the first AP read carries `data == NULL` and the two-word ROM
+  fetch consists of two AP reads followed by `RDBUFF`. Clearing the completed
+  result on every AP read duplicated every other word and caused the ROM CIDR
+  read to fail (`0x0BB0B000`).
+- AP writes discard any completed but unread posted result before accepting the
+  write, so hosts that switch operations without an explicit `RDBUFF` drain do
+  not deadlock behind a stale read response.
+- Unsupported APSEL reads clear the posted result to zero so AP discovery
+  terminates at AP1.
 - The default MEM-AP `CSW` has `MasterType=1`, `DEVICEEN=1`, word size, and
   address increment. `DEVICEEN` is required by pyOCD before it will perform
   CoreSight discovery.
@@ -334,7 +347,7 @@ The directed simulation uses a 100 MHz system clock and much slower debug
 clocks. No timing constraints or vendor I/O primitives are included.
 
 The Tang-20K profile enables the physical transport and exposes SWD only:
-`SWCLK=T8` and `SWDIO=P9`, both with internal pull-ups. JTAG inputs are tied
+`SWCLK=T9` and `SWDIO=P9`, both with internal pull-ups. JTAG inputs are tied
 off in that board top. The DAP remains limited to CoreDebug, DWT/FPB, and the
 SCS/MPU debug PPB windows; it does not provide code-load access to system RAM.
 
@@ -419,6 +432,29 @@ Hardware discovery now passes with the J-Link:
   DWT, and FPB.
 - pyOCD 0.36 identifies Cortex-M3 r0p1, halts and resumes it, reads CPUID
   `0x410FC231`, and reads RAM at `0x20000000`.
+
+After the posted-read pipeline fix, the repaired Raspberry Pi Debugprobe
+(CMSIS-DAP v2) also passes full discovery at 100 kHz:
+DPIDR `0x2BA01477`, AP0 IDR `0x24770011`, ROM table `0xE00FF000`, SCS, DWT,
+FPB, Cortex-M3 r0p1, halt/resume, CPUID `0x410FC231`, and RAM reads.
+The same image also discovers, halts, and resumes the core at 500 kHz. A 1 MHz
+request returns no ACK because the 13.5 MHz SWCLK synchronizer plus delayed
+receive pipeline does not have enough samples per half-cycle. Use 100-500 kHz
+for this build.
+
+Both software reset forms now restart a DAP-loaded RAM image:
+
+- `AIRCR.SYSRESETREQ` (bit 2) resets processor execution plus SCB/NVIC state.
+- `AIRCR.VECTRESET` (bit 0) resets processor execution while preserving debug
+  and SCS state.
+
+The reset pulses are self-clearing. Processor execution re-enters the normal
+`BOOT_SP`/`BOOT_PC` sequence from the current `VTOR`, reloading MSP from offset
+0 and PC from offset 4. On hardware, both pyOCD `reset halt` and
+`reset halt sw_core` stopped at PC `0x00000080` with MSP `0x20008000`, then
+successfully ran the RAM-loaded test program. A relocated vector table at
+`0x20001000` was also verified: `VECTRESET` preserved `VTOR=0x20001000`, while
+`SYSRESETREQ` cleared `VTOR` and restarted from address zero.
 
 The focused low-level checks are in `tools/jlink_coresight_probe.py` and
 `tools/jlink_ap_idr_once.py`.

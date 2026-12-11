@@ -46,6 +46,18 @@ module tb_cortex_m3_core #(
     reg [31:0] first_instr_addr;
     reg first_instr_seen;
     reg lockup_seen;
+    integer reset_fetch_count;
+    integer reset_wait_spin;
+
+    reg         ppb_psel;
+    reg         ppb_penable;
+    reg         ppb_pwrite;
+    reg  [31:0] ppb_paddr;
+    reg  [31:0] ppb_pwdata;
+    reg  [3:0]  ppb_pstrb;
+    wire        ppb_pready;
+    wire [31:0] ppb_prdata;
+    wire        ppb_pslverr;
 
     // A 100 MHz simulation clock is only a testbench time base. No RTL timing
     // depends on this value.
@@ -79,15 +91,15 @@ module tb_cortex_m3_core #(
         .debug_enable(1'b0),
         .debug_trace_enable(1'b0),
         .debug_vector_catch(11'b0),
-        .debug_ppb_psel(1'b0),
-        .debug_ppb_penable(1'b0),
-        .debug_ppb_pwrite(1'b0),
-        .debug_ppb_paddr(32'b0),
-        .debug_ppb_pwdata(32'b0),
-        .debug_ppb_pstrb(4'b0),
-        .debug_ppb_pready(),
-        .debug_ppb_prdata(),
-        .debug_ppb_pslverr(),
+        .debug_ppb_psel(ppb_psel),
+        .debug_ppb_penable(ppb_penable),
+        .debug_ppb_pwrite(ppb_pwrite),
+        .debug_ppb_paddr(ppb_paddr),
+        .debug_ppb_pwdata(ppb_pwdata),
+        .debug_ppb_pstrb(ppb_pstrb),
+        .debug_ppb_pready(ppb_pready),
+        .debug_ppb_prdata(ppb_prdata),
+        .debug_ppb_pslverr(ppb_pslverr),
         .trace_ready(1'b0),
         .sleep(sleep),
         .lockup(lockup),
@@ -120,6 +132,47 @@ module tb_cortex_m3_core #(
 
     `include "m3_smoke_test.vh"
 
+    task ppb_write;
+        input [31:0] address;
+        input [31:0] value;
+        begin
+            @(negedge clk);
+            while (dut.scalar_ppb_access)
+                @(negedge clk);
+            ppb_psel    = 1'b1;
+            ppb_penable = 1'b1;
+            ppb_pwrite  = 1'b1;
+            ppb_paddr   = address;
+            ppb_pwdata  = value;
+            ppb_pstrb   = 4'hF;
+            @(posedge clk);
+            @(negedge clk);
+            ppb_psel    = 1'b0;
+            ppb_penable = 1'b0;
+            ppb_pwrite  = 1'b0;
+            ppb_paddr   = 32'b0;
+            ppb_pwdata  = 32'b0;
+            ppb_pstrb   = 4'b0;
+        end
+    endtask
+
+    task wait_for_reset_fetch;
+        input integer target_count;
+        input [255:0] label;
+        begin
+            reset_wait_spin = 0;
+            while ((reset_fetch_count < target_count) &&
+                   (reset_wait_spin < 1000)) begin
+                @(negedge clk);
+                reset_wait_spin = reset_wait_spin + 1;
+            end
+            if (reset_fetch_count < target_count) begin
+                $display("FAIL: %0s did not fetch reset vector", label);
+                m3_failure_count = m3_failure_count + 1;
+            end
+        end
+    endtask
+
     initial begin
         clk = 1'b0;
         reset_n = 1'b0;
@@ -127,6 +180,12 @@ module tb_cortex_m3_core #(
         event_in = 1'b0;
         inject_instr_error = 1'b0;
         inject_data_error = 1'b0;
+        ppb_psel = 1'b0;
+        ppb_penable = 1'b0;
+        ppb_pwrite = 1'b0;
+        ppb_paddr = 32'b0;
+        ppb_pwdata = 32'b0;
+        ppb_pstrb = 4'b0;
         m3_failure_count = 0;
         cycle_count = 0;
         instr_request_count = 0;
@@ -135,6 +194,7 @@ module tb_cortex_m3_core #(
         first_instr_seen = 1'b0;
         first_instr_addr = 32'h0000_0000;
         lockup_seen = 1'b0;
+        reset_fetch_count = 0;
 
         if (!$value$plusargs("MAX_CYCLES=%d", max_cycles)) begin
             max_cycles = 2000;
@@ -156,6 +216,23 @@ module tb_cortex_m3_core #(
 
         repeat (reset_cycles) @(posedge clk);
         reset_n = 1'b1;
+
+        if ($test$plusargs("TEST_SYSRESET")) begin
+            wait_for_reset_fetch(1, "initial boot");
+            repeat (12) @(negedge clk);
+
+            ppb_write(32'hE000_ED0C, 32'h05FA_0004);
+            wait_for_reset_fetch(2, "SYSRESETREQ");
+            repeat (8) @(negedge clk);
+            m3_check_equal32(dut.regfile.sp_main_q, 32'h0000_1000,
+                             "SYSRESETREQ reloads MSP");
+
+            ppb_write(32'hE000_ED0C, 32'h05FA_0001);
+            wait_for_reset_fetch(3, "VECTRESET");
+            repeat (8) @(negedge clk);
+            m3_check_equal32(dut.regfile.sp_main_q, 32'h0000_1000,
+                             "VECTRESET reloads MSP");
+        end
     end
 
     // Observe at the falling edge, after all nonblocking state updates from the
@@ -175,6 +252,8 @@ module tb_cortex_m3_core #(
 
             if (instr_req) begin
                 instr_request_count = instr_request_count + 1;
+                if (instr_addr == 32'h0000_0008)
+                    reset_fetch_count = reset_fetch_count + 1;
                 if (!first_instr_seen) begin
                     first_instr_seen = 1'b1;
                     first_instr_addr = instr_addr;

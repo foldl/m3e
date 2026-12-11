@@ -124,6 +124,11 @@ module cortex_m3_core #(
     reg [1:0]  boot_phase_q;
     reg [31:0] architectural_pc_q;
     reg [31:0] reset_vector_q;
+    wire       scs_sysresetreq;
+    wire       scs_vectreset;
+    wire       scs_processor_reset;
+    wire       execution_reset_n =
+        reset_n && !scs_processor_reset;
     reg [8:0]  exception_number_q;
     reg [8:0]  exception_priority_q;
     reg [3:0]  exception_frame_index_q;
@@ -592,7 +597,7 @@ module cortex_m3_core #(
 
     m3_fetch_unit fetch_unit (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(execution_reset_n),
         .instr_req(fetch_instr_req),
         .instr_addr(fetch_instr_addr),
         .instr_rdata(instr_rdata),
@@ -770,7 +775,7 @@ module cortex_m3_core #(
 
     m3_psr psr (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(execution_reset_n),
         .alu_flags_write(psr_alu_flags_write),
         .alu_flags_nzcvq(alu_flags_nzcvq),
         .msr_apsr_write(psr_msr_apsr_write),
@@ -819,7 +824,6 @@ module cortex_m3_core #(
     wire [31:0] fpb_breakpoint_address;
     wire        fpb_remap_valid;
     wire [31:0] fpb_remap_address;
-    wire        scs_sysresetreq;
     wire        scs_sleeponexit;
     wire        scs_sleepdeep;
     wire [23:0] scs_systick_current;
@@ -877,6 +881,8 @@ module cortex_m3_core #(
         .active_irq(scs_active_irq),
         .irq_priority_flat(scs_irq_priorities),
         .sysresetreq(scs_sysresetreq),
+        .vectreset(scs_vectreset),
+        .processor_reset(scs_processor_reset),
         .sleeponexit(scs_sleeponexit),
         .sleepdeep(scs_sleepdeep),
         .systick_current(scs_systick_current)
@@ -902,7 +908,7 @@ module cortex_m3_core #(
 
     m3_regfile regfile (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(execution_reset_n),
         .read_addr_a(rf_read_a),
         .read_addr_b(rf_read_b),
         .read_addr_c(rf_read_c),
@@ -1013,7 +1019,7 @@ module cortex_m3_core #(
 
     m3_divider divider (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(execution_reset_n),
         .start(div_start),
         .signed_mode(dec_multiply_signed),
         .numerator(rf_data_a),
@@ -1038,7 +1044,7 @@ module cortex_m3_core #(
 
     m3_bus_controller data_bus (
         .clk(clk),
-        .reset_n(reset_n),
+        .reset_n(execution_reset_n),
         .start(bus_start),
         .address(bus_address),
         .write_enable(bus_write_enable),
@@ -1420,7 +1426,7 @@ module cortex_m3_core #(
         if (ENABLE_MPU) begin : g_mpu
             m3_mpu memory_protection_unit (
                 .clk(clk),
-                .reset_n(reset_n),
+                .reset_n(execution_reset_n),
                 .write_enable(scs_write_enable && is_mpu_register_access),
                 .register_offset(mpu_scs_offset[5:0]),
                 .write_data(scs_write_data),
@@ -2090,8 +2096,8 @@ module cortex_m3_core #(
                        dual_first_request || dual_second_request ||
                        exception_stack_request || exception_vector_request ||
                        exception_unstack_request;
-    assign bus_address = (boot_phase_q == BOOT_SP) ? 32'h0000_0000 :
-                         (boot_phase_q == BOOT_PC) ? 32'h0000_0004 :
+    assign bus_address = (boot_phase_q == BOOT_SP) ? scs_vtor :
+                         (boot_phase_q == BOOT_PC) ? (scs_vtor + 32'd4) :
                          (exception_stack_request ||
                           exception_unstack_request)
                                             ? exception_stack_address :
@@ -2200,8 +2206,8 @@ module cortex_m3_core #(
         scalar_memory_start || multi_memory_start ||
         dual_first_request || dual_second_request;
 
-    always @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
+    always @(posedge clk or negedge execution_reset_n) begin
+        if (!execution_reset_n) begin
             debug_instruction_retired_q <= 1'b0;
             debug_retire_pc_q           <= 32'b0;
             fpb_breakpoint_hit_q        <= 1'b0;
@@ -2417,8 +2423,8 @@ module cortex_m3_core #(
     // ---------------------------------------------------------------------
     // Instruction-boundary controller.
     // ---------------------------------------------------------------------
-    always @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
+    always @(posedge clk or negedge execution_reset_n) begin
+        if (!execution_reset_n) begin
             core_state_q       <= CORE_READY;
             boot_phase_q       <= BOOT_SP;
             architectural_pc_q <= 32'b0;

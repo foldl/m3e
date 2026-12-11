@@ -1,10 +1,13 @@
 param(
-    [string]$PortName = "COM4",
+    [string]$PortName = $env:M3E_Z7020_UART_PORT,
     [int]$BaudRate = 115200,
     [int]$TimeoutSeconds = 30
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $PortName) {
+    throw "Specify -PortName or set M3E_Z7020_UART_PORT."
+}
 $port = New-Object System.IO.Ports.SerialPort
 $port.PortName = $PortName
 $port.BaudRate = $BaudRate
@@ -49,7 +52,7 @@ Write-Output "M3E_Z7020_UART_PORT=$PortName BAUD=$BaudRate BYTES=$($bytes.Count)
 Write-Output "M3E_Z7020_UART_RAW=$raw"
 Write-Output "M3E_Z7020_UART_TEXT=$received"
 if (-not $received.Contains("Hello world")) {
-    Write-Error "COM4 did not contain the expected Hello world text"
+    Write-Error "$PortName did not contain the expected Hello world text"
     exit 1
 }
 Write-Output "M3E_Z7020_UART_PASS=1"
