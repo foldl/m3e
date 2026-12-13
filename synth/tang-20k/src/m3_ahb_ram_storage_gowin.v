@@ -31,6 +31,12 @@ module m3_ahb_ram_storage #(
 
     reg [31:0] i_read_data_q;
     reg [31:0] d_read_data_q;
+    wire [31:0] merged_write_data = {
+        d_write_strb[3] ? d_write_data[31:24] : d_read_data_q[31:24],
+        d_write_strb[2] ? d_write_data[23:16] : d_read_data_q[23:16],
+        d_write_strb[1] ? d_write_data[15:8] : d_read_data_q[15:8],
+        d_write_strb[0] ? d_write_data[7:0] : d_read_data_q[7:0]
+    };
 
     initial begin
         if (LOAD_FIRMWARE)
@@ -51,14 +57,7 @@ module m3_ahb_ram_storage #(
 
     always @(posedge clk) begin
         if (d_write_en && d_write_valid) begin
-            if (d_write_strb[0])
-                mem_q[d_write_address][7:0] <= d_write_data[7:0];
-            if (d_write_strb[1])
-                mem_q[d_write_address][15:8] <= d_write_data[15:8];
-            if (d_write_strb[2])
-                mem_q[d_write_address][23:16] <= d_write_data[23:16];
-            if (d_write_strb[3])
-                mem_q[d_write_address][31:24] <= d_write_data[31:24];
+            mem_q[d_write_address] <= merged_write_data;
         end else if (d_read_en) begin
             if (d_read_valid)
                 d_read_data_q <= mem_q[d_read_address];

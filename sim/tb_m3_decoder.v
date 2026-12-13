@@ -332,6 +332,13 @@ module tb_m3_decoder;
         check_value("ADD SP group", op_group, `M3_OP_ADD);
         check_clean("ADD SP");
 
+        decode16(16'hB081);
+        check_value("SUB SP base", rn, 13);
+        check_value("SUB SP value", imm32, 4);
+        check_value("SUB SP group", op_group, `M3_OP_SUB);
+        check_value("SUB SP direction", add_offset, 1'b0);
+        check_clean("SUB SP");
+
         // Multi-register and miscellaneous 16-bit forms.
         decode16(16'hB501);
         check_value("PUSH group", op_group, `M3_OP_MULTI);
@@ -501,6 +508,67 @@ module tb_m3_decoder;
         check_value("LDR.W offset", imm32, 4);
         check_value("LDR.W size", mem_size, `M3_SIZE_WORD);
         check_clean("LDR.W");
+
+        decode32(16'hF851, 16'h0002);
+        check_value("LDR.W register-offset group", op_group, `M3_OP_LOAD);
+        check_value("LDR.W register-offset load", is_load, 1);
+        check_value("LDR.W register-offset not store", is_store, 0);
+        check_value("LDR.W register-offset Rn", rn, 1);
+        check_value("LDR.W register-offset Rm", rm, 2);
+        check_value("LDR.W register-offset size", mem_size, `M3_SIZE_WORD);
+        check_clean("LDR.W register-offset");
+
+        decode32(16'hF851, 16'h0022);
+        check_value("LDR.W shifted register base", rn, 1);
+        check_value("LDR.W shifted register offset", rm, 2);
+        check_value("LDR.W shifted register shift", shift_amount, 2);
+        check_clean("LDR.W shifted register");
+
+        decode32(16'hF811, 16'h0002);
+        check_value("LDRB.W register-offset group", op_group, `M3_OP_LOAD);
+        check_value("LDRB.W register-offset load", is_load, 1);
+        check_value("LDRB.W register-offset size", mem_size, `M3_SIZE_BYTE);
+        check_value("LDRB.W register-offset signed", mem_signed, 0);
+        check_clean("LDRB.W register-offset");
+
+        decode32(16'hF831, 16'h0002);
+        check_value("LDRH.W register-offset group", op_group, `M3_OP_LOAD);
+        check_value("LDRH.W register-offset load", is_load, 1);
+        check_value("LDRH.W register-offset size", mem_size, `M3_SIZE_HALF);
+        check_value("LDRH.W register-offset signed", mem_signed, 0);
+        check_clean("LDRH.W register-offset");
+
+        decode32(16'hF991, 16'h0004);
+        check_value("LDRSB.W immediate group", op_group, `M3_OP_LOAD);
+        check_value("LDRSB.W immediate load", is_load, 1);
+        check_value("LDRSB.W immediate size", mem_size, `M3_SIZE_BYTE);
+        check_value("LDRSB.W immediate signed", mem_signed, 1);
+        check_value("LDRSB.W immediate offset", imm32, 4);
+        check_clean("LDRSB.W immediate");
+
+        decode32(16'hF9B1, 16'h0006);
+        check_value("LDRSH.W immediate group", op_group, `M3_OP_LOAD);
+        check_value("LDRSH.W immediate load", is_load, 1);
+        check_value("LDRSH.W immediate size", mem_size, `M3_SIZE_HALF);
+        check_value("LDRSH.W immediate signed", mem_signed, 1);
+        check_value("LDRSH.W immediate offset", imm32, 6);
+        check_clean("LDRSH.W immediate");
+
+        decode32(16'hF911, 16'h0002);
+        check_value("LDRSB.W register group", op_group, `M3_OP_LOAD);
+        check_value("LDRSB.W register load", is_load, 1);
+        check_value("LDRSB.W register Rm", rm, 2);
+        check_value("LDRSB.W register size", mem_size, `M3_SIZE_BYTE);
+        check_value("LDRSB.W register signed", mem_signed, 1);
+        check_clean("LDRSB.W register");
+
+        decode32(16'hF931, 16'h0002);
+        check_value("LDRSH.W register group", op_group, `M3_OP_LOAD);
+        check_value("LDRSH.W register load", is_load, 1);
+        check_value("LDRSH.W register Rm", rm, 2);
+        check_value("LDRSH.W register size", mem_size, `M3_SIZE_HALF);
+        check_value("LDRSH.W register signed", mem_signed, 1);
+        check_clean("LDRSH.W register");
 
         decode32(16'hF8C1, 16'h0004);
         check_value("STR.W group", op_group, `M3_OP_STORE);

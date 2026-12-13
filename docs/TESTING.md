@@ -198,8 +198,9 @@ The regression includes the M3E-1 instruction and exception programs plus:
 - CPU-issued UART, QSPI, and GPIO accesses with the D-cache enabled, proving
   device-region bypass, internal responses, and no external-bus escape in
   `tb_m3_soc_cpu_peripherals`; and
-- existing reset, arithmetic, subword/Thumb-2 memory, LDRD/STRD, call-stack,
-  IT, SVC, IRQ, SysTick, exclusive, HardFault, and EXC_RETURN tests.
+- existing reset, arithmetic, signed/unaligned subword and Thumb-2 memory,
+  LDRD/STRD, call-stack, IT, SVC, IRQ, SysTick, exclusive, HardFault, and
+  EXC_RETURN tests.
 
 `make test` is the authoritative full-suite status. The focused M3E-3 benches
 print individual PASS lines such as `PASS: precise MemManage delivery`,

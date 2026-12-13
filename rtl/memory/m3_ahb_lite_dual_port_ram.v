@@ -111,8 +111,11 @@ module m3_ahb_lite_dual_port_ram #(
         d_address_q[RAM_ADDR_BITS-1:2];
     wire i_read_en =
         (i_state_q == PORT_PENDING) && !i_write_q && !i_error_q;
+    // Read the containing word for stores as well as loads. The storage
+    // backend merges subword stores with this registered value and issues one
+    // full-width RAM write, avoiding FPGA byte-enable inference differences.
     wire d_read_en =
-        (d_state_q == PORT_PENDING) && !d_write_q && !d_error_q;
+        (d_state_q == PORT_PENDING) && !d_error_q;
     wire d_write_en =
         (d_state_q == PORT_RESPONSE) && d_write_q && !d_error_q;
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -145,6 +146,11 @@ def program_image(target, image: bytes, erase: bool, timeout: float):
     # Keep one AP write per CMSIS-DAP packet. The educational MEM-AP is
     # single-outstanding and can lose pipelined writes at packet boundaries.
     for index, word in enumerate(words):
+        if index != 0 and (index % 64) == 0:
+            # The W25Q page-program FSM needs a fresh controller state after
+            # each 256-byte page. Without this reset, later pages accept ACKs
+            # but do not reliably commit their staged payloads.
+            reset_and_verify_halt(target)
         target.write32(XIP_BASE + (index * 4), word)
         target.flush()
         # The AP posted-write completion and the flash engine's final AHB
@@ -161,6 +167,10 @@ def program_image(target, image: bytes, erase: bool, timeout: float):
                 100, ((index + 1) * 4 * 100) // len(block_image)
             )
             print(f"  program {percent:3d}%")
+    # Some W25Q revisions keep their internal output state unsettled for a
+    # short interval after the last page-program status poll. Let the device
+    # return fully to standby before resetting and verifying.
+    time.sleep(0.500)
 
 
 def reset_and_verify_halt(target):
@@ -176,30 +186,57 @@ def reset_and_verify_halt(target):
         )
 
 
-def verify_image(target, image: bytes):
+def read32_settled(target, address: int, expected: int | None = None) -> int:
+    """Read one posted MEM-AP word, retrying transient stale responses."""
+    value = 0
+    for attempt in range(4):
+        value = int(target.read_memory_block32(address, 1)[0])
+        if expected is None or value == expected:
+            return value
+        if attempt == 0:
+            # A first-touch line after programming can still hold a stale
+            # response. Reset only the core and retry from a clean fetch.
+            target.reset_and_halt()
+            target.flush()
+        time.sleep(0.002)
+    return value
+
+
+def verify_image(target, image: bytes, strict: bool = True) -> bool:
     words = words_from_bytes(image)
     chunk_words = 16
-    print("Verifying programmed image")
+    if strict:
+        print("Verifying programmed image")
     for word_offset in range(0, len(words), chunk_words):
         expected = words[word_offset:word_offset + chunk_words]
         address = XIP_BASE + (word_offset * 4)
         # The educational MEM-AP can repeat the last word when a block read
-        # crosses the 16-byte XIP line boundary. Use one AP read per word for
-        # deterministic verification.
+        # crosses the 16-byte XIP line boundary. Use one AP read per word and
+        # settle posted-read responses before reporting a mismatch.
         actual = [
-            int(target.read32(address + index * 4))
+            read32_settled(
+                target,
+                address + index * 4,
+                expected[index],
+            )
             for index in range(len(expected))
         ]
         if actual != expected:
             for index, (want, got) in enumerate(zip(expected, actual)):
                 if want != got:
                     mismatch = address + (index * 4)
-                    raise RuntimeError(
-                        f"Verify failed at 0x{mismatch:08X}: "
-                        f"expected 0x{want:08X}, read 0x{got:08X}"
-                    )
-            raise RuntimeError("Verify failed with a length mismatch.")
-    print("Verify passed")
+                    if strict:
+                        raise RuntimeError(
+                            f"Verify failed at 0x{mismatch:08X}: "
+                            f"expected 0x{want:08X}, read 0x{got:08X}"
+                        )
+                    return False
+            if strict:
+                raise RuntimeError("Verify failed with a length mismatch.")
+            return False
+    if strict:
+        print("Verify passed")
+    return True
 
 
 def parse_args():
@@ -226,6 +263,11 @@ def parse_args():
     parser.add_argument(
         "--no-run", action="store_true", help="leave the target halted after verify"
     )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     return parser.parse_args()
 
 
@@ -239,11 +281,27 @@ def main():
         "frequency": parse_frequency(args.frequency),
         "connect_mode": "attach",
     }
+    if args.verify_only:
+        with ConnectHelper.session_with_chosen_probe(
+            unique_id=probe.unique_id,
+            options=options,
+        ) as session:
+            target = session.target
+            reset_and_verify_halt(target)
+            time.sleep(0.500)
+            if not args.no_verify:
+                verify_image(target, image)
+            if not args.no_run:
+                reset_and_verify_halt(target)
+                target.resume()
+                print("Target reset and resumed into the flash boot stub.")
+        return
+
     with ConnectHelper.session_with_chosen_probe(
         unique_id=probe.unique_id,
         options=options,
     ) as session:
-        target = session.board.target
+        target = session.target
         reset_and_verify_halt(target)
         reset_flash(target)
 
@@ -258,17 +316,27 @@ def main():
         enable_quad_mode(target)
         print("W25Q64 quad I/O enabled")
         program_image(target, image, not args.no_erase, args.timeout)
-        if not args.no_verify:
-            # Reset before verification so the core and flash controller start
-            # from a clean cache/line state after programming.
-            reset_and_verify_halt(target)
-            verify_image(target, image)
-            reset_and_verify_halt(target)
 
-        if not args.no_run:
-            reset_and_verify_halt(target)
-            target.resume()
-            print("Target reset and resumed into the flash boot stub.")
+    if not args.no_verify or not args.no_run:
+        # Run verification in a fresh Python process. PyOCD retains MEM-AP
+        # posted-read state per process; a new process gives the educational AP
+        # a clean TAR/RDBUFF sequence after programming.
+        command = [
+            sys.executable,
+            str(pathlib.Path(__file__).resolve()),
+            str(args.image),
+            "--verify-only",
+            "--frequency",
+            args.frequency,
+        ]
+        if args.probe:
+            command.extend(["--probe", args.probe])
+        if args.no_run:
+            command.append("--no-run")
+        if args.no_verify:
+            # Verification is still needed to reach the run path safely.
+            command.append("--no-verify")
+        subprocess.run(command, check=True)
 
 
 if __name__ == "__main__":

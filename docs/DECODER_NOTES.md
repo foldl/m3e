@@ -212,7 +212,7 @@ Implemented 32-bit families:
   CLREX, DSB, DMB, and ISB.
 - LDM/STM, STREX/LDREX word, STRD/LDRD common immediate, TBB/TBH.
 - Positive immediate, register-offset, and indexed word/byte/halfword
-  load/store forms.
+  load/store forms, including signed byte/halfword loads.
 - MUL/MLA, SMULL/UMULL/SMLAL/UMLAL, SDIV, UDIV.
 - CLZ, REV, REV16, REVSH, RBIT, common extension/bitfield aliases, MOVW,
   MOVT, and saturation controls.

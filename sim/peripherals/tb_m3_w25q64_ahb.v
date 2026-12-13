@@ -536,6 +536,10 @@ module tb_m3_w25q64_ahb;
         flash_mem[16'h008D] <= 8'h3B;
         flash_mem[16'h008E] <= 8'h41;
         flash_mem[16'h008F] <= 8'hF8;
+        for (model_init_index = 0; model_init_index < 16;
+             model_init_index = model_init_index + 1)
+            flash_mem[16'h0400 + model_init_index] <=
+                8'h40 + model_init_index * 3;
         flash_mem[16'hFFFC] <= 8'hEF;
         flash_mem[16'hFFFD] <= 8'hBE;
         flash_mem[16'hFFFE] <= 8'hAD;
@@ -604,6 +608,12 @@ module tb_m3_w25q64_ahb;
             $display("INFO: instruction word 0x8C=%08h error=%b",
                      value, error);
             fail("instruction line at 0x8C mismatch");
+        end
+        ahb_read(1'b0, XIP_BASE + 32'h400, value, error);
+        if (error || (value !== 32'h49464340)) begin
+            $display("INFO: data word 0x400=%08h error=%b",
+                     value, error);
+            fail("data line at 0x400 mismatch");
         end
 
         // Stage one complete 256-byte page, which is committed by a single

@@ -61,6 +61,8 @@ tests=(
     tb_root_call_stack
     tb_root_it
     tb_root_memory
+    tb_subword_audit
+    tb_byte_reg
     tb_root_thum2_memory
     tb_root_dual
     tb_root_exclusive

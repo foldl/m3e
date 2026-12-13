@@ -284,7 +284,7 @@ module tb_tang_m3_soc_thumb2_uart #(
             debug_cycle <= debug_cycle + 1;
             if (($test$plusargs("TRACE") && debug_cycle < 300) ||
                 $test$plusargs("TRACEALL"))
-                $display("TRACE c=%0d state=%0d boot=%0d pc=%08h r0=%08h r1=%08h r2=%08h r3=%08h nzcv=%b%b%b%b ireq=%b irdy=%b ierr=%b iaddr=%08h irdata=%08h iv=%b ipc=%08h op=%02h sub=%02h illegal=%b unsup=%b lockup=%b fault=%b uart_ctrl=%02h baud=%0d tx_count=%0d tx_state=%b txd=%b",
+                $display("TRACE c=%0d state=%0d boot=%0d pc=%08h r0=%08h r1=%08h r2=%08h r3=%08h nzcv=%b%b%b%b ireq=%b irdy=%b ierr=%b iaddr=%08h iahb=%08h irdata=%08h iv=%b ipc=%08h op=%02h sub=%02h illegal=%b unsup=%b lockup=%b fault=%b uart_ctrl=%02h baud=%0d tx_count=%0d tx_state=%b txd=%b",
                          debug_cycle, dut.cpu.core_state_q,
                          dut.cpu.boot_phase_q, dut.cpu.architectural_pc_q,
                          dut.cpu.regfile.r0_q,
@@ -294,6 +294,7 @@ module tb_tang_m3_soc_thumb2_uart #(
                          dut.cpu.flag_c, dut.cpu.flag_v,
                          dut.core_instr_req, dut.core_instr_ready,
                          dut.core_instr_error, dut.core_instr_addr,
+                         dut.instruction_ahb_haddr,
                          dut.core_instr_rdata, dut.cpu.instruction_valid,
                          dut.cpu.instruction_pc, dut.cpu.dec_op_group,
                          dut.cpu.dec_sub_op, dut.cpu.dec_illegal,

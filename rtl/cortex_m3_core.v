@@ -1296,18 +1296,27 @@ module cortex_m3_core #(
         !dec_is_multiple && !dec_is_dual && is_ppb_address &&
         !exception_select_valid && !exception_return_request &&
         !debug_blocks_execution;
+    wire [31:0] scalar_ppb_aligned_address = {
+        memory_effective_address_comb[31:2], 2'b00
+    };
     assign scs_offset =
         (debug_ppb_accept && debug_ppb_is_scs)
         ? debug_ppb_paddr[11:0]
-        : memory_effective_address_comb[11:0];
+        : scalar_ppb_aligned_address[11:0];
     assign scs_write_enable =
         (scalar_ppb_access && is_scs_address && dec_is_store &&
          condition_passed && mpu_privileged) ||
         (debug_ppb_accept && debug_ppb_is_scs &&
          debug_ppb_pwrite);
+    wire [31:0] scalar_ppb_write_data =
+        (dec_mem_size == `M3_SIZE_BYTE)
+        ? (rf_data_c << (memory_effective_address_comb[1:0] * 8))
+        : (dec_mem_size == `M3_SIZE_HALF)
+          ? (rf_data_c << (memory_effective_address_comb[1] * 16))
+          : rf_data_c;
     assign scs_write_data =
         (debug_ppb_accept && debug_ppb_is_scs)
-        ? debug_ppb_pwdata : rf_data_c;
+        ? debug_ppb_pwdata : scalar_ppb_write_data;
     assign scs_write_strobes =
         (debug_ppb_accept && debug_ppb_is_scs)
         ? debug_ppb_pstrb :
@@ -1760,8 +1769,18 @@ module cortex_m3_core #(
         (dec_rd != 4'hF);
 
     reg [31:0] loaded_value_comb;
+    wire mem_access_crosses_word =
+        ((ex_mem_size_q == `M3_SIZE_HALF) &&
+         (mem_address_q[1:0] == 2'b11)) ||
+        ((ex_mem_size_q == `M3_SIZE_WORD) &&
+         (mem_address_q[1:0] != 2'b00));
     always @* begin
-        loaded_value_comb = bus_read_data >> (mem_address_q[1:0] * 8);
+        // Cross-word accesses are assembled by the bus controller and are
+        // returned already aligned to the requested byte sequence.
+        loaded_value_comb = mem_access_crosses_word
+                          ? bus_read_data
+                          : (bus_read_data >>
+                             (mem_address_q[1:0] * 8));
         case (ex_mem_size_q)
             2'd0: begin
                 loaded_value_comb = mem_is_load_q && ex_mem_signed_q
@@ -1770,8 +1789,6 @@ module cortex_m3_core #(
                                   : {24'b0, loaded_value_comb[7:0]};
             end
             2'd1: begin
-                loaded_value_comb = bus_read_data >>
-                                    (mem_address_q[1] * 16);
                 if (ex_mem_signed_q)
                     loaded_value_comb = {{16{loaded_value_comb[15]}},
                                          loaded_value_comb[15:0]};
@@ -1779,10 +1796,7 @@ module cortex_m3_core #(
                     loaded_value_comb = {16'b0,
                                          loaded_value_comb[15:0]};
             end
-            default: begin
-                loaded_value_comb = bus_read_data >>
-                                    (mem_address_q[1:0] * 8);
-            end
+            default: ;
         endcase
     end
 
@@ -2281,9 +2295,9 @@ module cortex_m3_core #(
                 .write_enable(system_debug_write_enable),
                 .read_enable(system_debug_read_enable),
                 .address((debug_ppb_accept && debug_ppb_is_system_debug)
-                         ? debug_ppb_paddr : memory_effective_address_comb),
+                         ? debug_ppb_paddr : scalar_ppb_aligned_address),
                 .write_data((debug_ppb_accept && debug_ppb_is_system_debug)
-                            ? debug_ppb_pwdata : rf_data_c),
+                            ? debug_ppb_pwdata : scalar_ppb_write_data),
                 .write_strobes((debug_ppb_accept && debug_ppb_is_system_debug)
                                ? debug_ppb_pstrb : scs_write_strobes),
                 .read_data(system_debug_read_data),

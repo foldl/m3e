@@ -642,11 +642,20 @@ module m3_decoder (
             // second-halfword bit 11 and carry P/U/W explicitly.
             // -----------------------------------------------------------------
             end else if ((instr_hw1[15:11] == 5'b11111) &&
-                         (instr_hw1[10:8] == 3'b000)) begin
+                         ((instr_hw1[10:8] == 3'b000) ||
+                          (instr_hw1[10:8] == 3'b001))) begin
                 op_group = `M3_OP_LOAD;
                 is_load = 1'b1;
                 rn = instr_hw1[3:0];
                 literal_base = (rn == 4'hF);
+                if ((instr_hw1[10:8] == 3'b001) &&
+                    !((instr_hw1[7:4] == 4'h1) ||
+                      (instr_hw1[7:4] == 4'h3) ||
+                      (instr_hw1[7:4] == 4'h9) ||
+                      (instr_hw1[7:4] == 4'hB))) begin
+                    // F9 only defines the signed byte/halfword forms.
+                    illegal = 1'b1;
+                end
                 case (instr_hw1[7:4])
                     4'hD: begin
                         mem_size = `M3_SIZE_WORD;
@@ -665,6 +674,7 @@ module m3_decoder (
                     end
                     4'h9: begin
                         mem_size = `M3_SIZE_BYTE;
+                        mem_signed = (instr_hw1[10:8] == 3'b001);
                         rd = instr_hw2[15:12];
                         imm32 = {20'b0, instr_hw2[11:0]};
                         imm_valid = 1'b1;
@@ -680,6 +690,7 @@ module m3_decoder (
                     end
                     4'hB: begin
                         mem_size = `M3_SIZE_HALF;
+                        mem_signed = (instr_hw1[10:8] == 3'b001);
                         rd = instr_hw2[15:12];
                         imm32 = {20'b0, instr_hw2[11:0]};
                         imm_valid = 1'b1;
@@ -704,7 +715,15 @@ module m3_decoder (
                             4'h3, 4'h2: mem_size = `M3_SIZE_HALF;
                             default:    mem_size = `M3_SIZE_BYTE;
                         endcase
-                        if ((instr_hw1[7:4] == 4'h4) ||
+                        if (instr_hw1[10:8] == 3'b001) begin
+                            // F9x1/F9x3 select signed byte/halfword loads.
+                            if ((instr_hw1[7:4] == 4'h1) ||
+                                (instr_hw1[7:4] == 4'h3)) begin
+                                mem_signed = 1'b1;
+                            end else begin
+                                illegal = 1'b1;
+                            end
+                        end else if ((instr_hw1[7:4] == 4'h4) ||
                             (instr_hw1[7:4] == 4'h2) ||
                             (instr_hw1[7:4] == 4'h0)) begin
                             op_group = `M3_OP_STORE;
@@ -1131,8 +1150,8 @@ module m3_decoder (
                 end else if (instr_hw1[11:8] == 4'b0000) begin
                     rn = 4'd13;
                     rd = 4'd13;
-                    op_group = instr_hw1[7] ? `M3_OP_ADD : `M3_OP_SUB;
-                    add_offset = instr_hw1[7];
+                    op_group = instr_hw1[7] ? `M3_OP_SUB : `M3_OP_ADD;
+                    add_offset = !instr_hw1[7];
                     imm32 = {24'b0, instr_hw1[6:0], 2'b00};
                     imm_valid = 1'b1;
 

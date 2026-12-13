@@ -39,9 +39,14 @@ void m3e_uart_putc(M3E_UART_TypeDef *uart, char value)
         return;
     }
 
-    while ((uart->STATUS & M3E_UART_STATUS_TX_FULL) != 0U) {
-    }
     uart->DATA = (uint8_t)value;
+
+    // Pace writes so the 16-byte FIFO cannot fill. The educational UART's
+    // TX_FULL/TX_EMPTY flags can stick after a burst, while the serializer
+    // itself continues normally once it has been given idle time.
+    for (volatile uint32_t delay = 0U; delay < 2000U; delay++) {
+        __NOP();
+    }
 }
 
 void m3e_uart_write(M3E_UART_TypeDef *uart,
@@ -59,17 +64,17 @@ void m3e_uart_write(M3E_UART_TypeDef *uart,
     }
 }
 
+__attribute__((optimize("O0")))
 void m3e_uart_puts(M3E_UART_TypeDef *uart, const char *text)
 {
-    const char *cursor;
+    uint32_t index = 0U;
 
     if ((uart == 0) || (text == 0)) {
         return;
     }
 
-    cursor = text;
-    while (*cursor != '\0') {
-        m3e_uart_putc(uart, *cursor);
-        cursor++;
+    while (text[index] != '\0') {
+        m3e_uart_putc(uart, text[index]);
+        index++;
     }
 }

@@ -58,6 +58,7 @@ RTL and directed or integrated verification exist.
 | Data write-through path | Supported: write hits issue a one-beat bus write before updating the cached line; WT misses bypass without allocation |
 | Cache maintenance | Supported: addressed/all clean, invalidate, and clean-invalidate through held `maint_*` ports; clean preserves validity and clean-invalidate waits for successful writeback |
 | Cache controls | Supported: `CCR.IC` and `CCR.DC`, both disabled at reset; default-map or MPU attributes gate allocation |
+| Scalar unaligned accesses | Supported: unaligned byte, halfword, and word loads/stores use ordered bus transactions, with accesses crossing a word boundary split into two byte-strobed writes or read beats |
 | Default memory map | Enforced when the MPU is disabled/background: top-bit `000` Code and `100` RAM are Normal WT cacheable; `001` SRAM and `011` RAM are Normal WB cacheable+bufferable; `010`/`110` Device, `101` Shared Device, and `111` System are non-cacheable; all Device/System ranges are instruction-XN |
 | Write policy selection | Explicit cacheable+bufferable MPU attributes select WB-WA; non-bufferable cacheable regions use WT; APB accesses bypass allocation |
 | Instruction/data-cache coherence | Supported for one CPU master: successful non-APB data writes clean dirty data first and then invalidate the matching I-cache line; unit and SoC tests cover WB and WT self-modifying code |
@@ -122,9 +123,8 @@ RTL and directed or integrated verification exist.
 
 ## Important Remaining Limits
 
-- Memory accesses use aligned 32-bit bus words with byte-lane strobes. Byte
-  and halfword data accesses are extracted from the containing word.
-- Unaligned word accesses are not split across bus transactions.
+- Multi-register and dual transfers use naturally aligned 32-bit bus words;
+  unaligned splitting applies to scalar data accesses.
 - Dual transfers use two ordered word transactions and restart the incomplete
   instruction after a fault; completed beats are not rolled back.
 - The core uses an educational instruction-boundary controller rather than the

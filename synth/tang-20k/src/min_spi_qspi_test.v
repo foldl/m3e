@@ -187,42 +187,42 @@ module min_spi_qspi_test (
                 end
                 TEST_R0: begin
                     case (index[3:0])
-                        4'h0: expected_byte = 8'h00;
-                        4'h1: expected_byte = 8'h80;
-                        4'h2: expected_byte = 8'h00;
-                        4'h3: expected_byte = 8'h20;
-                        4'h4: expected_byte = 8'h81;
-                        4'h5: expected_byte = 8'h00;
-                        4'h6: expected_byte = 8'h01;
-                        4'h7: expected_byte = 8'h00;
-                        4'h8: expected_byte = 8'hC5;
-                        4'h9: expected_byte = 8'h00;
-                        4'hA: expected_byte = 8'h01;
-                        4'hB: expected_byte = 8'h00;
-                        4'hC: expected_byte = 8'hC5;
-                        4'hD: expected_byte = 8'h00;
-                        4'hE: expected_byte = 8'h01;
-                        default: expected_byte = 8'h00;
+                        4'h0: expected_byte = 8'h83;
+                        4'h1: expected_byte = 8'h60;
+                        4'h2: expected_byte = 8'h70;
+                        4'h3: expected_byte = 8'h47;
+                        4'h4: expected_byte = 8'h01;
+                        4'h5: expected_byte = 8'h22;
+                        4'h6: expected_byte = 8'hF7;
+                        4'h7: expected_byte = 8'hE7;
+                        4'h8: expected_byte = 8'h30;
+                        4'h9: expected_byte = 8'hB1;
+                        4'hA: expected_byte = 8'h43;
+                        4'hB: expected_byte = 8'h68;
+                        4'hC: expected_byte = 8'hDA;
+                        4'hD: expected_byte = 8'h07;
+                        4'hE: expected_byte = 8'hFC;
+                        default: expected_byte = 8'hD4;
                     endcase
                 end
                 TEST_R80, TEST_Q80: begin
                     case (index[3:0])
-                        4'h0: expected_byte = 8'h0B;
-                        4'h1: expected_byte = 8'h48;
-                        4'h2: expected_byte = 8'h0C;
-                        4'h3: expected_byte = 8'h49;
-                        4'h4: expected_byte = 8'h0C;
-                        4'h5: expected_byte = 8'h4A;
-                        4'h6: expected_byte = 8'h91;
-                        4'h7: expected_byte = 8'h42;
-                        4'h8: expected_byte = 8'h04;
-                        4'h9: expected_byte = 8'hD2;
-                        4'hA: expected_byte = 8'h50;
-                        4'hB: expected_byte = 8'hF8;
-                        4'hC: expected_byte = 8'h04;
-                        4'hD: expected_byte = 8'h3B;
-                        4'hE: expected_byte = 8'h41;
-                        default: expected_byte = 8'hF8;
+                        4'h0: expected_byte = 8'h83;
+                        4'h1: expected_byte = 8'h60;
+                        4'h2: expected_byte = 8'h70;
+                        4'h3: expected_byte = 8'h47;
+                        4'h4: expected_byte = 8'h01;
+                        4'h5: expected_byte = 8'h22;
+                        4'h6: expected_byte = 8'hF7;
+                        4'h7: expected_byte = 8'hE7;
+                        4'h8: expected_byte = 8'h30;
+                        4'h9: expected_byte = 8'hB1;
+                        4'hA: expected_byte = 8'h43;
+                        4'hB: expected_byte = 8'h68;
+                        4'hC: expected_byte = 8'hDA;
+                        4'hD: expected_byte = 8'h07;
+                        4'hE: expected_byte = 8'hFC;
+                        default: expected_byte = 8'hD4;
                     endcase
                 end
                 default: expected_byte = 8'hFF;
@@ -277,9 +277,10 @@ module min_spi_qspi_test (
                              active_test_q == TEST_R80 ||
                              active_test_q == TEST_Q80);
                         frame_addr_q        <=
+                            (active_test_q == TEST_R0) ? 24'h000100 :
                             (active_test_q == TEST_R80 ||
                              active_test_q == TEST_Q80) ?
-                                24'h000080 : 24'h000000;
+                                24'h000100 : 24'h000000;
                         frame_read_len_q    <=
                             (active_test_q == TEST_ID) ? 9'd3 :
                             (active_test_q == TEST_SR2) ? 9'd1 : 9'd16;

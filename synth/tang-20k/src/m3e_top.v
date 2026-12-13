@@ -205,7 +205,7 @@ module m3e_top #(
         .ENABLE_DCACHE(1'b0),
         .USE_AHB(1'b1),
         .ENABLE_QSPI_FLASH(1'b1),
-        .FLASH_CLOCK_DIV(7)
+        .FLASH_CLOCK_DIV(26)
     ) soc (
         .clk(clk_sys),
         .reset_n(sys_reset_n),
