@@ -201,8 +201,11 @@ module m3e_top #(
         .ENABLE_MPU(1'b0),
         .ENABLE_DEBUG(1'b1),
         .ENABLE_TRACE(1'b0),
-        .ENABLE_CACHES(1'b0),
-        .USE_AHB(1'b1)
+        .ENABLE_CACHES(1'b1),
+        .ENABLE_DCACHE(1'b0),
+        .USE_AHB(1'b1),
+        .ENABLE_QSPI_FLASH(1'b1),
+        .FLASH_CLOCK_DIV(7)
     ) soc (
         .clk(clk_sys),
         .reset_n(sys_reset_n),

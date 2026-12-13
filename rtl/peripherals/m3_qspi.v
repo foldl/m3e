@@ -64,7 +64,28 @@ module m3_qspi #(
     output wire [3:0]  spi_io_out,
     output wire [3:0]  spi_io_oe,
     input  wire [3:0]  spi_io_in,
-    output wire        qspi_irq
+    output wire        qspi_irq,
+
+    // Shared W25Q64 execute-in-place engine control/status.
+    input  wire        shared_flash_busy,
+    input  wire        flash_busy,
+    input  wire        flash_error,
+    input  wire [7:0]  flash_status_sr1,
+    input  wire [31:0] flash_jedec_id,
+    input  wire        flash_quad_enabled,
+    input  wire [31:0] flash_debug_program_data,
+    input  wire [23:0] flash_debug_program_address,
+    input  wire [3:0]  flash_debug_program_wstrb,
+    input  wire [31:0] flash_debug_program_wire_data,
+    output reg         flash_erase_req,
+    output reg  [2:0]  flash_erase_command,
+    output reg  [23:0] flash_erase_address,
+    output reg         flash_id_req,
+    output reg         flash_quad_enable_req,
+    output reg         flash_wren_req,
+    output reg         flash_reset_req,
+    output wire        flash_error_clear,
+    output wire        indirect_busy
 );
     localparam [11:0] REG_CONTROL    = 12'h000;
     localparam [11:0] REG_STATUS     = 12'h004;
@@ -76,6 +97,12 @@ module m3_qspi #(
     localparam [11:0] REG_RX_DATA    = 12'h01C;
     localparam [11:0] REG_IRQ_ENABLE = 12'h020;
     localparam [11:0] REG_IRQ_STATUS = 12'h024;
+    localparam [11:0] REG_FLASH_CONTROL = 12'h028;
+    localparam [11:0] REG_FLASH_STATUS  = 12'h02C;
+    localparam [11:0] REG_FLASH_ID      = 12'h030;
+    localparam [11:0] REG_FLASH_DEBUG_DATA = 12'h034;
+    localparam [11:0] REG_FLASH_DEBUG_ADDR = 12'h038;
+    localparam [11:0] REG_FLASH_DEBUG_WIRE = 12'h03C;
 
     localparam [3:0] ST_IDLE  = 4'd0;
     localparam [3:0] ST_LOAD  = 4'd1;
@@ -114,7 +141,13 @@ module m3_qspi #(
         (register_offset == REG_TX_DATA) ||
         (register_offset == REG_RX_DATA) ||
         (register_offset == REG_IRQ_ENABLE) ||
-        (register_offset == REG_IRQ_STATUS);
+        (register_offset == REG_IRQ_STATUS) ||
+        (register_offset == REG_FLASH_CONTROL) ||
+        (register_offset == REG_FLASH_STATUS) ||
+        (register_offset == REG_FLASH_ID) ||
+        (register_offset == REG_FLASH_DEBUG_DATA) ||
+        (register_offset == REG_FLASH_DEBUG_ADDR) ||
+        (register_offset == REG_FLASH_DEBUG_WIRE);
     wire        register_write = reg_req && reg_ready && reg_we;
     wire        register_read  = reg_req && reg_ready && !reg_we;
     wire [31:0] write_mask = {
@@ -204,7 +237,12 @@ module m3_qspi #(
     wire       command_valid =
         control_q[0] && !busy_q && command_lanes_legal &&
         command_4wire_legal &&
-        command_length_legal && command_tx_room && command_rx_room;
+        command_length_legal && command_tx_room && command_rx_room &&
+        !shared_flash_busy;
+    assign     indirect_busy = busy_q;
+    assign     flash_error_clear =
+        register_write && (register_offset == REG_FLASH_STATUS) &&
+        reg_wstrb[0] && reg_wdata[1];
 
     wire       tx_empty = (tx_count_q == 5'd0);
     wire       tx_full  = (tx_count_q == 5'd16);
@@ -425,6 +463,30 @@ module m3_qspi #(
                     reg_rdata = {30'b0, irq_enable_q};
                 REG_IRQ_STATUS:
                     reg_rdata = {30'b0, irq_status_q};
+                REG_FLASH_CONTROL:
+                    reg_rdata = 32'b0;
+                REG_FLASH_STATUS:
+                    reg_rdata = {
+                        15'b0,
+                        (flash_jedec_id != 32'b0),
+                        flash_status_sr1,
+                        5'b0,
+                        flash_quad_enabled,
+                        flash_error,
+                        flash_busy
+                    };
+                REG_FLASH_ID:
+                    reg_rdata = flash_jedec_id;
+                REG_FLASH_DEBUG_DATA:
+                    reg_rdata = flash_debug_program_data;
+                REG_FLASH_DEBUG_ADDR:
+                    reg_rdata = {
+                        4'b0,
+                        flash_debug_program_wstrb,
+                        flash_debug_program_address
+                    };
+                REG_FLASH_DEBUG_WIRE:
+                    reg_rdata = flash_debug_program_wire_data;
                 default:
                     reg_rdata = 32'b0;
             endcase
@@ -524,9 +586,21 @@ module m3_qspi #(
             active_address_q       <= 32'b0;
             active_length_q        <= 5'b0;
             active_spi_4wire_q     <= 1'b0;
+            flash_erase_req        <= 1'b0;
+            flash_erase_command    <= 3'b0;
+            flash_erase_address    <= 24'b0;
+            flash_id_req           <= 1'b0;
+            flash_quad_enable_req  <= 1'b0;
+            flash_wren_req         <= 1'b0;
+            flash_reset_req        <= 1'b0;
         end else begin
             launch_event_q        <= 1'b0;
             command_error_event_q <= 1'b0;
+            flash_erase_req       <= 1'b0;
+            flash_id_req          <= 1'b0;
+            flash_quad_enable_req <= 1'b0;
+            flash_wren_req        <= 1'b0;
+            flash_reset_req       <= 1'b0;
 
             if (register_write) begin
                 case (register_offset)
@@ -560,6 +634,25 @@ module m3_qspi #(
 
                     REG_IRQ_ENABLE:
                         irq_enable_q <= irq_enable_merged;
+
+                    REG_FLASH_CONTROL: begin
+                        if (reg_wstrb[3] && reg_wdata[31] &&
+                            !flash_busy) begin
+                            case (reg_wdata[3:0])
+                                3'd1, 3'd2, 3'd3, 3'd4: begin
+                                    flash_erase_req     <= 1'b1;
+                                    flash_erase_command <= reg_wdata[2:0];
+                                    flash_erase_address <= address_q[23:0];
+                                end
+                                3'd5: flash_id_req <= 1'b1;
+                                3'd6: flash_quad_enable_req <= 1'b1;
+                                3'd7: flash_wren_req <= 1'b1;
+                                4'd8: flash_reset_req <= 1'b1;
+                                default: begin
+                                end
+                            endcase
+                        end
+                    end
 
                     default: begin
                     end

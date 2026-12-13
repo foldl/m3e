@@ -11,6 +11,7 @@ OBJCOPY := $(CROSS_COMPILE)objcopy
 SIZE := $(CROSS_COMPILE)size
 PYTHON ?= python3
 SYSCLK_HZ ?= 13500000UL
+LDSCRIPT ?= linker/m3e.ld
 
 ifeq ($(strip $(CMSIS_DIR)),)
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
@@ -25,7 +26,7 @@ CFLAGS := -mcpu=cortex-m3 -mthumb -std=c11 -Os -g3 \
 	-DM3E_SYSCLK_HZ=$(SYSCLK_HZ) \
 	-Iinclude -I$(CMSIS_DIR) -I$(APP_DIR)
 LDFLAGS := -mcpu=cortex-m3 -mthumb -nostdlib -nostartfiles \
-	-Tlinker/m3e.ld -Wl,--gc-sections \
+	-T$(LDSCRIPT) -Wl,--gc-sections \
 	-Wl,-Map=$(OUT_STEM).map
 
 APP_SOURCES := $(wildcard $(APP_DIR)/*.c)

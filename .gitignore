@@ -13,6 +13,9 @@
 *.log
 *.str
 *.wdb
+__pycache__/
+*.pyc
+/tmp/
 
 # FPGA implementation outputs.
 *.bit

@@ -31,6 +31,7 @@ tests=(
     tb_m3_scs
     tb_m3_debug_unit
     tb_m3_instruction_cache
+    tb_m3_icache_flash_window
     tb_m3_data_cache
     tb_m3_mpu
     tb_m3_axi4lite_master
@@ -43,6 +44,7 @@ tests=(
     tb_m3_ahb_peripherals
     tb_m3_uart
     tb_m3_qspi
+    tb_m3_w25q64_ahb
     tb_m3_gpio
     tb_m3_fpb
     tb_m3_dwt

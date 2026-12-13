@@ -71,6 +71,9 @@ run_test tb_m3_debug_unit \
     sim/debug/tb_m3_debug_unit.v rtl/debug/m3_debug_unit.v
 run_test tb_m3_instruction_cache \
     sim/cache/tb_m3_instruction_cache.v rtl/cache/m3_instruction_cache.v
+run_test tb_m3_icache_flash_window \
+    sim/cache/tb_m3_icache_flash_window.v \
+    rtl/cache/m3_instruction_cache.v rtl/bus/m3_ahb_lite_burst_master.v
 run_test tb_m3_data_cache \
     sim/cache/tb_m3_data_cache.v rtl/cache/m3_data_cache.v
 run_test tb_m3_mpu \
@@ -174,6 +177,9 @@ run_test tb_m3_uart \
 run_test tb_m3_qspi \
     sim/peripherals/tb_m3_qspi.v rtl/peripherals/m3_qspi.v \
     rtl/bus/m3_axi4_register_slave.v
+run_test tb_m3_w25q64_ahb \
+    sim/peripherals/tb_m3_w25q64_ahb.v \
+    rtl/peripherals/m3_w25q64_ahb.v
 run_test tb_m3_gpio \
     sim/peripherals/tb_m3_gpio.v rtl/peripherals/m3_gpio.v \
     rtl/bus/m3_axi4_register_slave.v

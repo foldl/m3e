@@ -13,7 +13,10 @@ module cortex_m3_soc #(
     parameter ENABLE_DEBUG = 1,
     parameter ENABLE_TRACE = 1,
     parameter ENABLE_CACHES = 1,
-    parameter USE_AHB = 0
+    parameter ENABLE_DCACHE = ENABLE_CACHES,
+    parameter USE_AHB = 0,
+    parameter ENABLE_QSPI_FLASH = 0,
+    parameter integer FLASH_CLOCK_DIV = 2
 ) (
     input  wire        clk,
     input  wire        reset_n,
@@ -189,6 +192,8 @@ module cortex_m3_soc #(
     localparam [19:0] QSPI_ADDRESS_PAGE = 20'h40000;
     localparam [19:0] GPIO_ADDRESS_PAGE = 20'h40001;
     localparam [19:0] UART_ADDRESS_PAGE = 20'hE0041;
+    localparam [31:0] FLASH_BASE = 32'h0001_0000;
+    localparam [31:0] FLASH_END  = 32'h0081_0000;
 
     wire        core_instr_req;
     wire [31:0] core_instr_addr;
@@ -524,6 +529,72 @@ module cortex_m3_soc #(
     wire        qspi_ahb_hresp;
     wire [31:0] qspi_ahb_hrdata;
 
+    wire [31:0] flash_i_ahb_haddr;
+    wire [2:0]  flash_i_ahb_hsize;
+    wire [1:0]  flash_i_ahb_htrans;
+    wire        flash_i_ahb_hwrite;
+    wire [3:0]  flash_i_ahb_hprot;
+    wire [31:0] flash_i_ahb_hwdata;
+    wire [3:0]  flash_i_ahb_hstrb;
+    wire        flash_i_ahb_hready;
+    wire        flash_i_ahb_hreadyout;
+    wire        flash_i_ahb_hresp;
+    wire [31:0] flash_i_ahb_hrdata;
+
+    wire [31:0] flash_d_ahb_haddr;
+    wire [2:0]  flash_d_ahb_hsize;
+    wire [1:0]  flash_d_ahb_htrans;
+    wire        flash_d_ahb_hwrite;
+    wire [3:0]  flash_d_ahb_hprot;
+    wire [31:0] flash_d_ahb_hwdata;
+    wire [3:0]  flash_d_ahb_hstrb;
+    wire        flash_d_ahb_hready;
+    wire        flash_d_ahb_hreadyout;
+    wire        flash_d_ahb_hresp;
+    wire [31:0] flash_d_ahb_hrdata;
+
+    wire        flash_erase_req;
+    wire [2:0]  flash_erase_command;
+    wire [23:0] flash_erase_address;
+    wire        flash_id_req;
+    wire        flash_quad_enable_req;
+    wire        flash_wren_req;
+    wire        flash_reset_req;
+    wire        flash_error_clear;
+    wire        flash_busy;
+    wire        flash_error;
+    wire [7:0]  flash_status_sr1;
+    wire [31:0] flash_jedec_id;
+    wire        flash_quad_enabled;
+    wire [31:0] flash_debug_program_data;
+    wire [23:0] flash_debug_program_address;
+    wire [3:0]  flash_debug_program_wstrb;
+    wire [31:0] flash_debug_program_wire_data;
+    wire        flash_changed;
+    wire        flash_bus_owned;
+    wire        indirect_qspi_busy;
+
+    wire        indirect_qspi_sclk;
+    wire        indirect_qspi_cs_n;
+    wire [3:0]  indirect_qspi_io_out;
+    wire [3:0]  indirect_qspi_io_oe;
+    wire        flash_qspi_sclk;
+    wire        flash_qspi_cs_n;
+    wire [3:0]  flash_qspi_io_out;
+    wire [3:0]  flash_qspi_io_oe;
+
+    wire [31:0] instruction_ahb_haddr;
+    wire [2:0]  instruction_ahb_hburst;
+    wire [2:0]  instruction_ahb_hsize;
+    wire [1:0]  instruction_ahb_htrans;
+    wire        instruction_ahb_hwrite;
+    wire [3:0]  instruction_ahb_hprot;
+    wire [31:0] instruction_ahb_hwdata;
+    wire [3:0]  instruction_ahb_hstrb;
+    wire        instruction_ahb_hready;
+    wire        instruction_ahb_hresp;
+    wire [31:0] instruction_ahb_hrdata;
+
     wire [31:0] gpio_ahb_haddr;
     wire [2:0]  gpio_ahb_hsize;
     wire [1:0]  gpio_ahb_htrans;
@@ -544,6 +615,8 @@ module cortex_m3_soc #(
     reg  [31:0] coherence_addr_q;
     reg         data_maint_req_q;
     reg         instr_maint_req_q;
+    reg         instr_maint_all_q;
+    reg         flash_changed_pending_q;
 
     localparam [2:0] COHERENCE_IDLE       = 3'd0;
     localparam [2:0] COHERENCE_DATA_CLEAN = 3'd1;
@@ -551,9 +624,14 @@ module cortex_m3_soc #(
     wire data_request_is_apb =
         (core_data_addr[31:20] == 12'hE00) &&
         (core_data_addr[19:16] >= 4'h4);
+    wire data_request_is_flash =
+        ENABLE_QSPI_FLASH &&
+        (core_data_addr >= FLASH_BASE) &&
+        (core_data_addr < FLASH_END);
     wire data_request_is_internal_peripheral =
         (core_data_addr[31:12] == QSPI_ADDRESS_PAGE) ||
-        (core_data_addr[31:12] == GPIO_ADDRESS_PAGE);
+        (core_data_addr[31:12] == GPIO_ADDRESS_PAGE) ||
+        data_request_is_flash;
     wire data_request_is_peripheral =
         data_request_is_apb ||
         data_request_is_internal_peripheral;
@@ -567,12 +645,18 @@ module cortex_m3_soc #(
     // preserves explicit C=1/B=0 write-through regions even when their
     // address lies in a RAM range whose default policy is write-back.
     wire data_write_policy =
-        !data_request_is_peripheral &&
+        ENABLE_DCACHE && !data_request_is_peripheral &&
         data_cacheable && data_bufferable;
 
+    wire direct_data_ready =
+        data_request_is_apb ? data_apb_ready : data_master_ready;
+    wire direct_data_error =
+        data_request_is_apb ? data_apb_error : data_master_error;
     wire data_write_completed =
         core_data_req && core_data_we &&
-        data_cache_ready && !data_cache_error &&
+        (ENABLE_DCACHE ?
+            (data_cache_ready && !data_cache_error) :
+            (direct_data_ready && !direct_data_error)) &&
         !data_request_is_peripheral;
     wire coherence_gate =
         ENABLE_CACHES && (coherence_active_q || data_write_completed);
@@ -580,7 +664,7 @@ module cortex_m3_soc #(
     wire instr_cpu_req =
         ENABLE_CACHES && core_instr_req && !coherence_gate;
     wire data_cpu_req =
-        ENABLE_CACHES && core_data_req && !coherence_active_q;
+        ENABLE_DCACHE && core_data_req && !coherence_active_q;
 
     assign core_instr_rdata =
         ENABLE_CACHES ? instr_cpu_rdata : instr_burst_rdata[31:0];
@@ -591,15 +675,15 @@ module cortex_m3_soc #(
         ENABLE_CACHES ? (instr_cache_error && !coherence_gate)
                       : instr_burst_error;
     assign core_data_rdata =
-        ENABLE_CACHES ? data_cpu_rdata :
+        ENABLE_DCACHE ? data_cpu_rdata :
         data_request_is_apb ? data_apb_rdata[31:0]
                             : data_master_rdata[31:0];
     assign core_data_ready =
-        ENABLE_CACHES ? (data_cache_ready && !coherence_active_q) :
-        data_request_is_apb ? data_apb_ready : data_master_ready;
+        ENABLE_DCACHE ? (data_cache_ready && !coherence_active_q) :
+        direct_data_ready;
     assign core_data_error =
-        ENABLE_CACHES ? (data_cache_error && !coherence_active_q) :
-        data_request_is_apb ? data_apb_error : data_master_error;
+        ENABLE_DCACHE ? (data_cache_error && !coherence_active_q) :
+        direct_data_error;
 
     assign data_burst_rdata =
         data_mem_is_apb ? data_apb_rdata : data_master_rdata;
@@ -645,20 +729,28 @@ module cortex_m3_soc #(
                 (fabric_haddr[31:12] == QSPI_ADDRESS_PAGE);
             wire data_mem_is_gpio =
                 (fabric_haddr[31:12] == GPIO_ADDRESS_PAGE);
+            wire data_mem_is_flash =
+                ENABLE_QSPI_FLASH &&
+                (fabric_haddr >= FLASH_BASE) &&
+                (fabric_haddr < FLASH_END);
             wire data_mem_is_internal =
-                data_mem_is_qspi || data_mem_is_gpio;
+                data_mem_is_qspi || data_mem_is_gpio ||
+                data_mem_is_flash;
 
             wire fabric_hready =
                 data_mem_is_qspi ? qspi_ahb_hreadyout :
                 data_mem_is_gpio ? gpio_ahb_hreadyout :
+                data_mem_is_flash ? flash_d_ahb_hreadyout :
                                    m_ahb_d_hready;
             wire fabric_hresp =
                 data_mem_is_qspi ? qspi_ahb_hresp :
                 data_mem_is_gpio ? gpio_ahb_hresp :
+                data_mem_is_flash ? flash_d_ahb_hresp :
                                    m_ahb_d_hresp;
             wire [31:0] fabric_hrdata =
                 data_mem_is_qspi ? qspi_ahb_hrdata :
                 data_mem_is_gpio ? gpio_ahb_hrdata :
+                data_mem_is_flash ? flash_d_ahb_hrdata :
                                    m_ahb_d_hrdata;
 
             always @(posedge clk or negedge reset_n) begin
@@ -718,6 +810,16 @@ module cortex_m3_soc #(
             assign gpio_ahb_hwdata = fabric_hwdata;
             assign gpio_ahb_hstrb  = fabric_hstrb;
             assign gpio_ahb_hready = fabric_hready;
+
+            assign flash_d_ahb_haddr  = fabric_haddr;
+            assign flash_d_ahb_hsize  = fabric_hsize;
+            assign flash_d_ahb_htrans =
+                fabric_htrans & {2{data_mem_is_flash}};
+            assign flash_d_ahb_hwrite = fabric_hwrite;
+            assign flash_d_ahb_hprot  = fabric_hprot;
+            assign flash_d_ahb_hwdata = fabric_hwdata;
+            assign flash_d_ahb_hstrb  = fabric_hstrb;
+            assign flash_d_ahb_hready = 1'b1;
 
             assign m_ahb_d_haddr  = fabric_haddr;
             assign m_ahb_d_hburst = fabric_hburst;
@@ -830,6 +932,17 @@ module cortex_m3_soc #(
             assign gpio_axi_wdata  = data_axi_wdata;
             assign gpio_axi_wstrb  = data_axi_wstrb;
 
+            // The W25Q64 XIP engine is an AHB-Lite target and is selected only
+            // by the Tang AHB profile. Keep its data port quiescent here.
+            assign flash_d_ahb_haddr  = 32'b0;
+            assign flash_d_ahb_hsize  = 3'b010;
+            assign flash_d_ahb_htrans = 2'b00;
+            assign flash_d_ahb_hwrite = 1'b0;
+            assign flash_d_ahb_hprot  = 4'b0011;
+            assign flash_d_ahb_hwdata = 32'b0;
+            assign flash_d_ahb_hstrb  = 4'b0;
+            assign flash_d_ahb_hready = 1'b1;
+
             assign data_axi_awready =
                 data_mem_is_qspi ? qspi_axi_awready :
                 data_mem_is_gpio ? gpio_axi_awready :
@@ -909,6 +1022,14 @@ module cortex_m3_soc #(
             assign m_ahb_i_hprot  = 4'b0;
             assign m_ahb_i_hwdata = 32'b0;
             assign m_ahb_i_hstrb  = 4'b0;
+            assign flash_i_ahb_haddr  = 32'b0;
+            assign flash_i_ahb_hsize  = 3'b010;
+            assign flash_i_ahb_htrans = 2'b00;
+            assign flash_i_ahb_hwrite = 1'b0;
+            assign flash_i_ahb_hprot  = 4'b0010;
+            assign flash_i_ahb_hwdata = 32'b0;
+            assign flash_i_ahb_hstrb  = 4'b0;
+            assign flash_i_ahb_hready = 1'b1;
             assign m_ahb_d_haddr  = 32'b0;
             assign m_ahb_d_hburst = 3'b0;
             assign m_ahb_d_hsize  = 3'b0;
@@ -930,12 +1051,18 @@ module cortex_m3_soc #(
             coherence_addr_q   <= 32'b0;
             data_maint_req_q   <= 1'b0;
             instr_maint_req_q  <= 1'b0;
+            instr_maint_all_q  <= 1'b0;
+            flash_changed_pending_q <= 1'b0;
         end else begin
+            if (ENABLE_CACHES && flash_changed)
+                flash_changed_pending_q <= 1'b1;
+
             case (coherence_state_q)
                 COHERENCE_IDLE: begin
                     if (data_write_completed) begin
                         coherence_active_q <= 1'b1;
                         coherence_addr_q   <= core_data_addr;
+                        instr_maint_all_q  <= 1'b0;
                         if (data_write_policy) begin
                             data_maint_req_q  <= 1'b1;
                             coherence_state_q <= COHERENCE_DATA_CLEAN;
@@ -943,6 +1070,14 @@ module cortex_m3_soc #(
                             instr_maint_req_q <= 1'b1;
                             coherence_state_q <= COHERENCE_I_INVALID;
                         end
+                    end else if (ENABLE_CACHES &&
+                                 flash_changed_pending_q) begin
+                        flash_changed_pending_q <= 1'b0;
+                        coherence_active_q <= 1'b1;
+                        coherence_addr_q   <= 32'b0;
+                        instr_maint_all_q  <= 1'b1;
+                        instr_maint_req_q  <= 1'b1;
+                        coherence_state_q  <= COHERENCE_I_INVALID;
                     end
                 end
 
@@ -963,6 +1098,7 @@ module cortex_m3_soc #(
                 COHERENCE_I_INVALID: begin
                     if (instr_maint_ready || instr_maint_error) begin
                         instr_maint_req_q  <= 1'b0;
+                        instr_maint_all_q  <= 1'b0;
                         coherence_active_q <= 1'b0;
                         coherence_state_q  <= COHERENCE_IDLE;
                     end
@@ -971,6 +1107,7 @@ module cortex_m3_soc #(
                 default: begin
                     data_maint_req_q   <= 1'b0;
                     instr_maint_req_q  <= 1'b0;
+                    instr_maint_all_q  <= 1'b0;
                     coherence_active_q <= 1'b0;
                     coherence_state_q  <= COHERENCE_IDLE;
                 end
@@ -1204,7 +1341,7 @@ module cortex_m3_soc #(
                 .cache_enable(core_icache_enable),
                 .maint_req(instr_maint_req_q),
                 .maint_op(M3_MAINT_INVALIDATE),
-                .maint_all(1'b0),
+                .maint_all(instr_maint_all_q),
                 .maint_addr(coherence_addr_q),
                 .maint_ready(instr_maint_ready),
                 .maint_error(instr_maint_error),
@@ -1260,18 +1397,53 @@ module cortex_m3_soc #(
                 .burst_rdata(instr_burst_rdata),
                 .burst_ready(instr_burst_ready),
                 .burst_error(instr_burst_error),
-                .m_ahb_haddr(m_ahb_i_haddr),
-                .m_ahb_hburst(m_ahb_i_hburst),
-                .m_ahb_hsize(m_ahb_i_hsize),
-                .m_ahb_htrans(m_ahb_i_htrans),
-                .m_ahb_hwrite(m_ahb_i_hwrite),
-                .m_ahb_hprot(m_ahb_i_hprot),
-                .m_ahb_hwdata(m_ahb_i_hwdata),
-                .m_ahb_hstrb(m_ahb_i_hstrb),
-                .m_ahb_hready(m_ahb_i_hready),
-                .m_ahb_hresp(m_ahb_i_hresp),
-                .m_ahb_hrdata(m_ahb_i_hrdata)
+                .m_ahb_haddr(instruction_ahb_haddr),
+                .m_ahb_hburst(instruction_ahb_hburst),
+                .m_ahb_hsize(instruction_ahb_hsize),
+                .m_ahb_htrans(instruction_ahb_htrans),
+                .m_ahb_hwrite(instruction_ahb_hwrite),
+                .m_ahb_hprot(instruction_ahb_hprot),
+                .m_ahb_hwdata(instruction_ahb_hwdata),
+                .m_ahb_hstrb(instruction_ahb_hstrb),
+                .m_ahb_hready(instruction_ahb_hready),
+                .m_ahb_hresp(instruction_ahb_hresp),
+                .m_ahb_hrdata(instruction_ahb_hrdata)
             );
+
+            wire instruction_is_flash =
+                ENABLE_QSPI_FLASH &&
+                (instruction_ahb_haddr >= FLASH_BASE) &&
+                (instruction_ahb_haddr < FLASH_END);
+
+            assign flash_i_ahb_haddr  = instruction_ahb_haddr;
+            assign flash_i_ahb_hsize  = instruction_ahb_hsize;
+            assign flash_i_ahb_htrans =
+                instruction_ahb_htrans & {2{instruction_is_flash}};
+            assign flash_i_ahb_hwrite = instruction_ahb_hwrite;
+            assign flash_i_ahb_hprot  = instruction_ahb_hprot;
+            assign flash_i_ahb_hwdata = instruction_ahb_hwdata;
+            assign flash_i_ahb_hstrb  = instruction_ahb_hstrb;
+            assign flash_i_ahb_hready = 1'b1;
+
+            assign m_ahb_i_haddr  = instruction_ahb_haddr;
+            assign m_ahb_i_hburst = instruction_ahb_hburst;
+            assign m_ahb_i_hsize  = instruction_ahb_hsize;
+            assign m_ahb_i_htrans =
+                instruction_ahb_htrans & {2{!instruction_is_flash}};
+            assign m_ahb_i_hwrite = instruction_ahb_hwrite;
+            assign m_ahb_i_hprot  = instruction_ahb_hprot;
+            assign m_ahb_i_hwdata = instruction_ahb_hwdata;
+            assign m_ahb_i_hstrb  = instruction_ahb_hstrb;
+
+            assign instruction_ahb_hready =
+                instruction_is_flash ? flash_i_ahb_hreadyout :
+                                       m_ahb_i_hready;
+            assign instruction_ahb_hresp =
+                instruction_is_flash ? flash_i_ahb_hresp :
+                                       m_ahb_i_hresp;
+            assign instruction_ahb_hrdata =
+                instruction_is_flash ? flash_i_ahb_hrdata :
+                                       m_ahb_i_hrdata;
 
             assign m_axi_i_awid    = 1'b0;
             assign m_axi_i_awaddr  = 32'b0;
@@ -1342,7 +1514,7 @@ module cortex_m3_soc #(
     endgenerate
 
     generate
-        if (ENABLE_CACHES) begin : g_data_cache
+        if (ENABLE_DCACHE) begin : g_data_cache
             m3_data_cache data_cache (
                 .clk(clk),
                 .reset_n(reset_n),
@@ -1489,7 +1661,7 @@ module cortex_m3_soc #(
     endgenerate
 
     generate
-        if (ENABLE_CACHES) begin : g_peripheral_burst
+        if (ENABLE_DCACHE) begin : g_peripheral_burst
             m3_apb_burst_adapter peripheral_apb (
                 .clk(clk),
                 .reset_n(reset_n),
@@ -1618,13 +1790,126 @@ module cortex_m3_soc #(
         .s_ahb_hreadyout(qspi_ahb_hreadyout),
         .s_ahb_hresp(qspi_ahb_hresp),
         .s_ahb_hrdata(qspi_ahb_hrdata),
-        .spi_sclk(qspi_sclk),
-        .spi_cs_n(qspi_cs_n),
-        .spi_io_out(qspi_io_out),
-        .spi_io_oe(qspi_io_oe),
+        .spi_sclk(indirect_qspi_sclk),
+        .spi_cs_n(indirect_qspi_cs_n),
+        .spi_io_out(indirect_qspi_io_out),
+        .spi_io_oe(indirect_qspi_io_oe),
         .spi_io_in(qspi_io_in),
-        .qspi_irq(qspi_irq)
+        .qspi_irq(qspi_irq),
+        .shared_flash_busy(flash_bus_owned),
+        .flash_busy(flash_busy),
+        .flash_error(flash_error),
+        .flash_status_sr1(flash_status_sr1),
+        .flash_jedec_id(flash_jedec_id),
+        .flash_quad_enabled(flash_quad_enabled),
+        .flash_debug_program_data(flash_debug_program_data),
+        .flash_debug_program_address(flash_debug_program_address),
+        .flash_debug_program_wstrb(flash_debug_program_wstrb),
+        .flash_debug_program_wire_data(flash_debug_program_wire_data),
+        .flash_erase_req(flash_erase_req),
+        .flash_erase_command(flash_erase_command),
+        .flash_erase_address(flash_erase_address),
+        .flash_id_req(flash_id_req),
+        .flash_quad_enable_req(flash_quad_enable_req),
+        .flash_wren_req(flash_wren_req),
+        .flash_reset_req(flash_reset_req),
+        .flash_error_clear(flash_error_clear),
+        .indirect_busy(indirect_qspi_busy)
     );
+
+    generate
+        if (ENABLE_QSPI_FLASH) begin : g_qspi_flash
+            m3_w25q64_ahb #(
+                .XIP_BASE(FLASH_BASE),
+                .XIP_SIZE(FLASH_END - FLASH_BASE),
+                .CLOCK_DIV(FLASH_CLOCK_DIV)
+            ) flash (
+                .clk(clk),
+                .reset_n(reset_n),
+
+                .i_s_ahb_haddr(flash_i_ahb_haddr),
+                .i_s_ahb_hsize(flash_i_ahb_hsize),
+                .i_s_ahb_htrans(flash_i_ahb_htrans),
+                .i_s_ahb_hwrite(flash_i_ahb_hwrite),
+                .i_s_ahb_hprot(flash_i_ahb_hprot),
+                .i_s_ahb_hwdata(flash_i_ahb_hwdata),
+                .i_s_ahb_hstrb(flash_i_ahb_hstrb),
+                .i_s_ahb_hready(flash_i_ahb_hready),
+                .i_s_ahb_hreadyout(flash_i_ahb_hreadyout),
+                .i_s_ahb_hresp(flash_i_ahb_hresp),
+                .i_s_ahb_hrdata(flash_i_ahb_hrdata),
+
+                .d_s_ahb_haddr(flash_d_ahb_haddr),
+                .d_s_ahb_hsize(flash_d_ahb_hsize),
+                .d_s_ahb_htrans(flash_d_ahb_htrans),
+                .d_s_ahb_hwrite(flash_d_ahb_hwrite),
+                .d_s_ahb_hprot(flash_d_ahb_hprot),
+                .d_s_ahb_hwdata(flash_d_ahb_hwdata),
+                .d_s_ahb_hstrb(flash_d_ahb_hstrb),
+                .d_s_ahb_hready(flash_d_ahb_hready),
+                .d_s_ahb_hreadyout(flash_d_ahb_hreadyout),
+                .d_s_ahb_hresp(flash_d_ahb_hresp),
+                .d_s_ahb_hrdata(flash_d_ahb_hrdata),
+
+                .spi_sclk(flash_qspi_sclk),
+                .spi_cs_n(flash_qspi_cs_n),
+                .spi_io_out(flash_qspi_io_out),
+                .spi_io_oe(flash_qspi_io_oe),
+                .spi_io_in(qspi_io_in),
+
+                .erase_req(flash_erase_req),
+                .erase_command(flash_erase_command),
+                .erase_address(flash_erase_address),
+                .id_req(flash_id_req),
+                .quad_enable_req(flash_quad_enable_req),
+                .wren_only_req(flash_wren_req),
+                .reset_only_req(flash_reset_req),
+                .error_clear(flash_error_clear),
+                .flash_busy(flash_busy),
+                .flash_error(flash_error),
+                .flash_status_sr1(flash_status_sr1),
+                .flash_jedec_id(flash_jedec_id),
+                .flash_quad_enabled(flash_quad_enabled),
+                .debug_program_data(flash_debug_program_data),
+                .debug_program_address(flash_debug_program_address),
+                .debug_program_wstrb(flash_debug_program_wstrb),
+                .debug_program_wire_data(flash_debug_program_wire_data),
+                .flash_changed(flash_changed),
+                .bus_owned(flash_bus_owned)
+            );
+
+            assign qspi_sclk    = flash_bus_owned ?
+                                  flash_qspi_sclk : indirect_qspi_sclk;
+            assign qspi_cs_n    = flash_bus_owned ?
+                                  flash_qspi_cs_n : indirect_qspi_cs_n;
+            assign qspi_io_out  = flash_bus_owned ?
+                                  flash_qspi_io_out : indirect_qspi_io_out;
+            assign qspi_io_oe   = flash_bus_owned ?
+                                  flash_qspi_io_oe : indirect_qspi_io_oe;
+        end else begin : g_no_qspi_flash
+            assign flash_i_ahb_hreadyout = 1'b1;
+            assign flash_i_ahb_hresp     = 1'b1;
+            assign flash_i_ahb_hrdata    = 32'b0;
+            assign flash_d_ahb_hreadyout = 1'b1;
+            assign flash_d_ahb_hresp     = 1'b1;
+            assign flash_d_ahb_hrdata    = 32'b0;
+            assign flash_busy            = 1'b0;
+            assign flash_error           = 1'b0;
+            assign flash_status_sr1      = 8'b0;
+            assign flash_jedec_id        = 32'b0;
+            assign flash_quad_enabled    = 1'b0;
+            assign flash_debug_program_data = 32'b0;
+            assign flash_debug_program_address = 24'b0;
+            assign flash_debug_program_wstrb = 4'b0;
+            assign flash_debug_program_wire_data = 32'b0;
+            assign flash_changed         = 1'b0;
+            assign flash_bus_owned       = 1'b0;
+            assign qspi_sclk             = indirect_qspi_sclk;
+            assign qspi_cs_n             = indirect_qspi_cs_n;
+            assign qspi_io_out           = indirect_qspi_io_out;
+            assign qspi_io_oe            = indirect_qspi_io_oe;
+        end
+    endgenerate
 
     m3_gpio #(
         .USE_AHB(USE_AHB)

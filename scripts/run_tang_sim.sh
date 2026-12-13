@@ -9,7 +9,11 @@ vvp="$repo_root/runtime/usr/bin/vvp"
 ivl_dir="$repo_root/runtime/usr/lib/x86_64-linux-gnu/ivl"
 output_dir="$repo_root/sim/out"
 top="tb_tang_m3_soc_thumb2_uart"
-memory_image="${MEMFILE:-$repo_root/synth/tang-20k/src/firmware.hex}"
+default_memory="$repo_root/build/tang20k_sim/firmware.hex"
+if [[ ! -f "$default_memory" ]]; then
+    default_memory="$repo_root/synth/tang-20k/src/firmware.hex"
+fi
+memory_image="${MEMFILE:-$default_memory}"
 
 mkdir -p "$output_dir"
 mapfile -t rtl_sources < <(find rtl -type f -name '*.v' | sort)

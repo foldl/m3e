@@ -147,7 +147,26 @@ module tb_m3_qspi;
         .spi_io_out(spi_io_out),
         .spi_io_oe(spi_io_oe),
         .spi_io_in(spi_io_in),
-        .qspi_irq(qspi_irq)
+        .qspi_irq(qspi_irq),
+        .shared_flash_busy(1'b0),
+        .flash_busy(1'b0),
+        .flash_error(1'b0),
+        .flash_status_sr1(8'b0),
+        .flash_jedec_id(32'b0),
+        .flash_quad_enabled(1'b0),
+        .flash_debug_program_data(32'b0),
+        .flash_debug_program_address(24'b0),
+        .flash_debug_program_wstrb(4'b0),
+        .flash_debug_program_wire_data(32'b0),
+        .flash_erase_req(),
+        .flash_erase_command(),
+        .flash_erase_address(),
+        .flash_id_req(),
+        .flash_quad_enable_req(),
+        .flash_wren_req(),
+        .flash_reset_req(),
+        .flash_error_clear(),
+        .indirect_busy()
     );
 
     task fail;
