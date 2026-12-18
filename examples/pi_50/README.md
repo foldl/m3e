@@ -25,3 +25,29 @@ make -C sdk \
 
 The resulting `build/tang20k_pi50/firmware.bin` can be written at XIP offset
 `0x10000` with `tools/dap_program_w25q64.py`.
+
+For Zynq-7020, build both the 20 MHz XIP image and the FPGA RAM boot stub:
+
+```powershell
+.\synth\z7020\build_firmware.ps1 `
+    -CmsisDir "<CMSIS>\Include" `
+    -Distro Ubuntu `
+    -AppDir "$PWD\examples\pi_50"
+```
+
+Rebuild and configure the bitstream after changing `src/firmware.mem`, then
+download `synth/z7020/impl/w25q64.bin` through the CMSIS-DAP:
+
+```powershell
+python .\tools\dap_program_w25q64.py `
+    .\synth\z7020\impl\w25q64.bin `
+    --target zynq7020 --frequency 500k
+```
+
+Open COM4 at 115200 baud before the final reset, or run the capture helper:
+
+```powershell
+.\synth\z7020\capture_uart.ps1 `
+    -PortName COM4 `
+    -ExpectedText "Pi (50 decimal places): 3.14159265358979323846264338327950288419716939937510"
+```

@@ -1,7 +1,8 @@
 param(
     [string]$PortName = $env:M3E_Z7020_UART_PORT,
     [int]$BaudRate = 115200,
-    [int]$TimeoutSeconds = 30
+    [int]$TimeoutSeconds = 30,
+    [string]$ExpectedText = "Hello world"
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,7 +34,7 @@ try {
                 $bytes.Add($chunk[$i])
             }
             $text = [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
-            if ($text.Contains("Hello world")) {
+            if ($text.Contains($ExpectedText)) {
                 break
             }
         }
@@ -51,8 +52,8 @@ $raw = ($bytes | ForEach-Object { $_.ToString("X2") }) -join " "
 Write-Output "M3E_Z7020_UART_PORT=$PortName BAUD=$BaudRate BYTES=$($bytes.Count)"
 Write-Output "M3E_Z7020_UART_RAW=$raw"
 Write-Output "M3E_Z7020_UART_TEXT=$received"
-if (-not $received.Contains("Hello world")) {
-    Write-Error "$PortName did not contain the expected Hello world text"
+if (-not $received.Contains($ExpectedText)) {
+    Write-Error "$PortName did not contain the expected text: $ExpectedText"
     exit 1
 }
 Write-Output "M3E_Z7020_UART_PASS=1"

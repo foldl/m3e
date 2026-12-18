@@ -24,7 +24,8 @@ foreach source_file [lsort [glob -nocomplain \
 foreach source_dir [list core bus cache debug memory peripherals subsystem] {
     foreach source_file [lsort [glob -nocomplain \
             [file join $repo_root rtl $source_dir *.v]]] {
-        if {[file tail $source_file] eq "m3_axi_ram_storage_portable.v"} {
+        if {[file tail $source_file] eq "m3_axi_ram_storage_portable.v" ||
+            [file tail $source_file] eq "m3_ahb_ram_storage_portable.v"} {
             continue
         }
         lappend sources $source_file
@@ -32,6 +33,7 @@ foreach source_dir [list core bus cache debug memory peripherals subsystem] {
 }
 lappend sources [file join $project_dir src m3e_zynq_top.v]
 lappend sources [file join $project_dir src m3_axi_ram_storage_xpm.v]
+lappend sources [file join $project_dir src m3_ahb_ram_storage_xpm.v]
 lappend sources [file join $env(XILINX_VIVADO) \
     data ip xpm xpm_memory hdl xpm_memory.sv]
 

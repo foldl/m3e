@@ -41,6 +41,69 @@ The current M3E-4 implementation includes:
   apertures, a shared legacy/external debug APB router, and physical SWD/JTAG
   pins
 
+## SoC Block Diagram
+
+The diagram shows the current Zynq-7020 flash configuration. It uses the
+AHB-Lite profile so the processor, instruction cache, and DAP all reach the
+same QSPI/W25Q64 engine.
+
+```mermaid
+flowchart LR
+    subgraph SOC["M3E SoC in Zynq-7020 programmable logic — clk_sys = 20 MHz"]
+        direction LR
+
+        subgraph CPU["Processor"]
+            CORE["Cortex-M3 core<br/>Thumb-2 ALU · NVIC · SysTick · MPU"]
+            ICACHE["Instruction cache<br/>16-byte lines"]
+            DCACHE["Data cache<br/>compiled out on Zynq"]
+        end
+
+        subgraph FAB["Memory fabric"]
+            IFAB["AHB-Lite instruction fabric"]
+            DFAB["AHB-Lite data fabric<br/>CPU / debug arbiter"]
+            APB["APB bridge"]
+        end
+
+        subgraph MEM["Memory"]
+            RAMI["32 KiB XPM instruction bank"]
+            RAMD["32 KiB XPM data bank<br/>writes mirrored to I bank"]
+            FLASH["QSPI controller + W25Q64<br/>XIP / program / erase engine"]
+        end
+
+        subgraph PER["Peripherals"]
+            UART["FIFO UART<br/>0xE0041000"]
+            GPIO["32-pad GPIO<br/>0x40001000"]
+        end
+
+        subgraph DBG["Debug"]
+            SWJ["SWJ-DP + MEM-AP"]
+            SYSDBG["CoreDebug · DWT · FPB · SCS"]
+        end
+
+        CORE -->|"instruction fetch"| ICACHE
+        CORE -->|"load / store"| DCACHE
+        ICACHE --> IFAB
+        DCACHE --> DFAB
+        SWJ -.->|"DAP system-memory access"| DFAB
+        SWJ -->|"debug APB"| SYSDBG
+
+        IFAB --> RAMI
+        IFAB -->|"XIP read<br/>0x00010000-0x0080FFFF"| FLASH
+        DFAB --> RAMD
+        DFAB -->|"XIP write / indirect QSPI<br/>0x40000000"| FLASH
+        DFAB --> GPIO
+        DFAB --> APB
+        APB --> UART
+    end
+
+    CLOCK["40 MHz M19<br/>divide by 2 + BUFG"] --> SOC
+    RESET["reset_n G21<br/>synchronized release"] --> SOC
+    DAP["CMSIS-DAP probe"] -->|"SWD: R21 / P21"| SWJ
+    FLASH <-->|"SCK K19 · CS_n R20<br/>IO0 N20 · IO1 G20<br/>IO2 H20 · IO3 J20"| FLASHCHIP["W25Q64FV<br/>8 MiB"]
+    UART <-->|"TX H15 · RX J15"| SERIAL["UART host<br/>115200 8N1"]
+    GPIO -.-> PADS["GPIO pads<br/>not assigned on this board"]
+```
+
 The default memory map is part of the MPU contract even while the MPU is
 disabled: Code (`0x00000000-0x1FFFFFFF`) and `0x80000000-0x9FFFFFFF` are Normal
 WT cacheable; SRAM (`0x20000000-0x3FFFFFFF`) and
@@ -82,16 +145,20 @@ the Zynq processing system.
 - M19 is a 40 MHz input. A divide-by-two stage supplies the 20 MHz internal
   system clock; the 40 MHz configuration does not close timing.
 - UART uses TX `H15` and RX `J15` at 115200 8N1.
-- QSPI uses `G21`, `J21`, `M21`, `H22`, `J22`, and `K21`.
-- SWD uses `M22` and `N22`.
-- Logic-analyzer inputs D7-D0 map to program-counter bits 7-0 on `P21`,
-  `R21`, `R20`, `G20`, `H20`, `J20`, `K19`, and `N20`.
+- Active-low reset uses `G21`.
+- QSPI uses SCK `K19`, CS_n `R20`, IO0 `N20`, IO1 `G20`, IO2 `H20`, and
+  IO3 `J20`.
+- SWD uses SWCLK `R21` and SWDIO `P21`.
 - The GPIO controller is present, but no external GPIO pads are assigned
   because no board GPIO pin map is currently provided.
 
-The AXI RAM wrapper under `rtl/` is vendor-neutral. The Zynq build selects the
-XPM storage backend in `synth/z7020/src/m3_axi_ram_storage_xpm.v`; simulation
-and portable targets use `rtl/memory/m3_axi_ram_storage_portable.v`.
+The Zynq build enables the instruction cache and uses the
+`m3_w25q64_ahb` execute-in-place and programming engine. The complete 8 MiB
+flash window is mapped at `0x0001_0000-0x0080_FFFF`; the indirect QSPI
+registers remain at `0x4000_0000`. The AHB RAM wrapper under `rtl/` is
+vendor-neutral. The Zynq build selects the two-bank Xilinx XPM backend in
+`synth/z7020/src/m3_ahb_ram_storage_xpm.v`; simulation uses the portable AHB
+backend in `rtl/memory/m3_ahb_ram_storage_portable.v`.
 
 Build the Zynq firmware through WSL:
 
@@ -100,12 +167,12 @@ $env:CMSIS_DIR = "<CMSIS>\Include"
 .\synth\z7020\build_firmware.ps1
 ```
 
-The project includes the Vivado regression and implementation flow. The UART
-path has been verified at 115200 8N1, and the current implementation closes
-timing with WNS `+13.119 ns`. The hardware flow loads the bitstream into
-volatile FPGA configuration RAM through JTAG; it does not program QSPI flash.
-See the [Zynq-7020 guide](synth/z7020/README.md) for all commands and pin
-details.
+The project includes the Vivado regression and implementation flow. A
+CMSIS-DAP probe can erase, program, verify, and boot an application in the
+W25Q64; the 50-digit Pi example has been run successfully from flash through
+the instruction cache. The current implementation uses 12,743 LUTs and closes
+timing with WNS `+14.969 ns`. See the
+[Zynq-7020 guide](synth/z7020/README.md) for all commands and pin details.
 
 ## Requirements
 

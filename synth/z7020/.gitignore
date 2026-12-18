@@ -22,5 +22,3 @@ z7020.xpr
 *.wdb
 *.xpr
 usage_statistics_webtalk.*
-
-build_firmware.ps1

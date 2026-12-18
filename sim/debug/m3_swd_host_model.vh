@@ -78,11 +78,11 @@ endtask
 task swd_jtag_to_swd;
     integer index;
     reg sampled_value;
-    reg [15:0] sequence;
+    reg [15:0] reset_sequence;
     begin
-        sequence = 16'hE79E;
+        reset_sequence = 16'hE79E;
         for (index = 0; index < 16; index = index + 1)
-            swd_cycle(1'b1, sequence[index], sampled_value);
+            swd_cycle(1'b1, reset_sequence[index], sampled_value);
     end
 endtask
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Erase, program, and verify the Tang-20K W25Q64 through CMSIS-DAP."""
+"""Erase, program, and verify an M3E W25Q64 through CMSIS-DAP."""
 
 from __future__ import annotations
 
@@ -40,6 +40,11 @@ STATUS_QUAD_ENABLED = 1 << 2
 STATUS_SR1_SHIFT = 8
 
 W25Q64_JEDEC_ID = 0x00EF_4017
+
+TARGETS = {
+    "tang-20k": "Tang-20K",
+    "zynq7020": "Zynq-7020",
+}
 
 
 def one_probe(unique_id: str | None):
@@ -179,8 +184,13 @@ def reset_and_verify_halt(target):
     # Reset first so execution stops on the RAM boot stub at address zero.
     target.reset_and_halt()
     target.flush()
-    if not target.selected_core.is_halted():
-        dhcsr = int(target.read32(0xE000_EDF0))
+    dhcsr = int(target.read32(0xE000_EDF0))
+    # S_LOCKUP can remain set from an attempted boot of blank flash while
+    # S_HALT and C_HALT both remain asserted. pyOCD's aggregate is_halted()
+    # reports that combination as false, even though DAP memory access and a
+    # subsequent reset are safe. Check the architectural halt bits directly.
+    halt_bits = (1 << 17) | (1 << 1)  # S_HALT and C_HALT
+    if (dhcsr & halt_bits) != halt_bits:
         raise RuntimeError(
             f"The CPU could not be held halted (DHCSR=0x{dhcsr:08X})."
         )
@@ -241,10 +251,16 @@ def verify_image(target, image: bytes, strict: bool = True) -> bool:
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Program a W25Q64 attached to the Tang-20K QSPI pins "
-                    "through a CMSIS-DAP probe."
+        description="Program a W25Q64 attached to an M3E target through a "
+                    "CMSIS-DAP probe."
     )
     parser.add_argument("image", type=pathlib.Path, help="binary image")
+    parser.add_argument(
+        "--target",
+        choices=sorted(TARGETS),
+        default="tang-20k",
+        help="M3E FPGA target (default: tang-20k)",
+    )
     parser.add_argument("--probe", help="CMSIS-DAP unique ID or unique-ID substring")
     parser.add_argument(
         "--frequency", default="500k", help="SWD clock (default: 500k)"
@@ -275,6 +291,7 @@ def main():
     args = parse_args()
     image = args.image.read_bytes()
     probe = one_probe(args.probe)
+    target_name = TARGETS[args.target]
 
     options = {
         "target_override": "cortex_m",
@@ -287,13 +304,16 @@ def main():
             options=options,
         ) as session:
             target = session.target
+            print(f"Target profile: {target_name}")
             reset_and_verify_halt(target)
             time.sleep(0.500)
             if not args.no_verify:
                 verify_image(target, image)
             if not args.no_run:
-                reset_and_verify_halt(target)
-                target.resume()
+                # The image is now valid. A fresh system reset clears a stale
+                # S_LOCKUP left by the blank flash that was present before the
+                # download and lets the core execute from the RAM boot stub.
+                target.reset()
                 print("Target reset and resumed into the flash boot stub.")
         return
 
@@ -302,6 +322,7 @@ def main():
         options=options,
     ) as session:
         target = session.target
+        print(f"Target profile: {target_name}")
         reset_and_verify_halt(target)
         reset_flash(target)
 
@@ -326,6 +347,8 @@ def main():
             str(pathlib.Path(__file__).resolve()),
             str(args.image),
             "--verify-only",
+            "--target",
+            args.target,
             "--frequency",
             args.frequency,
         ]

@@ -68,6 +68,11 @@ run_cache_test $repo_root $simulator_bin \
     [file join $repo_root sim cache tb_m3_instruction_cache.v]
 
 run_root_test $repo_root $simulator_bin \
+    [file join $output_dir icache_flash] \
+    tb_m3_icache_flash_window \
+    [list [file join $repo_root sim cache tb_m3_icache_flash_window.v]]
+
+run_root_test $repo_root $simulator_bin \
     [file join $output_dir irq] \
     tb_m3_irq \
     [list \
@@ -90,6 +95,11 @@ run_root_test $repo_root $simulator_bin \
     [file join $output_dir qspi] \
     tb_m3_qspi \
     [list [file join $repo_root sim peripherals tb_m3_qspi.v]]
+
+run_root_test $repo_root $simulator_bin \
+    [file join $output_dir w25q64] \
+    tb_m3_w25q64_ahb \
+    [list [file join $repo_root sim peripherals tb_m3_w25q64_ahb.v]]
 
 run_root_test $repo_root $simulator_bin \
     [file join $output_dir gpio] \
