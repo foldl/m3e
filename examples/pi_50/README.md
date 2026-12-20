@@ -26,7 +26,7 @@ make -C sdk \
 The resulting `build/tang20k_pi50/firmware.bin` can be written at XIP offset
 `0x10000` with `tools/dap_program_w25q64.py`.
 
-For Zynq-7020, build both the 20 MHz XIP image and the FPGA RAM boot stub:
+For Zynq-7020, build the 20 MHz XIP image:
 
 ```powershell
 .\synth\z7020\build_firmware.ps1 `
@@ -35,8 +35,10 @@ For Zynq-7020, build both the 20 MHz XIP image and the FPGA RAM boot stub:
     -AppDir "$PWD\examples\pi_50"
 ```
 
-Rebuild and configure the bitstream after changing `src/firmware.mem`, then
-download `synth/z7020/impl/w25q64.bin` through the CMSIS-DAP:
+The FPGA loads its reset vector from the bitstream-initialized boot RAM and
+branches to the flash image through 3Bh dual-output XIP, so no RAM firmware
+needs to be generated or downloaded.
+Download `synth/z7020/impl/w25q64.bin` through the CMSIS-DAP:
 
 ```powershell
 python .\tools\dap_program_w25q64.py `
@@ -51,3 +53,11 @@ Open COM4 at 115200 baud before the final reset, or run the capture helper:
     -PortName COM4 `
     -ExpectedText "Pi (50 decimal places): 3.14159265358979323846264338327950288419716939937510"
 ```
+
+The bootloader also accepts runtime XIP mode selection through boot RAM word
+`0x00000FFC`: `1` selects 3Bh dual output and `0` selects 03h single-lane.
+Use `tools/dap_set_xip_mode.py dual` or `tools/dap_set_xip_mode.py single`.
+I-cache is selected independently through boot RAM word `0x00000FF8`; use
+`tools/dap_set_icache.py enabled` or `tools/dap_set_icache.py disabled`.
+Measured 3Bh versus 03h performance is recorded in
+[`docs/PI50_PERFORMANCE.md`](../../docs/PI50_PERFORMANCE.md).

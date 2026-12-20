@@ -31,6 +31,7 @@ tests=(
     tb_m3_scs
     tb_m3_debug_unit
     tb_m3_instruction_cache
+    tb_m3_flash_cacheability_gate
     tb_m3_icache_flash_window
     tb_m3_data_cache
     tb_m3_mpu
@@ -81,6 +82,7 @@ tests=(
     tb_m3_soc_cpu_peripherals
     tb_m3_irq
     tb_cortex_m3_core
+    tb_m3_boot_flash
 )
 
 # Optional arguments select a subset of top-level tests.

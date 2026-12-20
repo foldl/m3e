@@ -39,6 +39,7 @@ set source_dirs [list \
 
 ensure_source sources_1 [file join $repo_root rtl cortex_m3_core.v]
 ensure_source sources_1 [file join $repo_root rtl cortex_m3_soc.v]
+ensure_source sources_1 [file join $repo_root rtl cortex_m3_soc_ahb.v]
 foreach source_dir $source_dirs {
     foreach source_file [lsort [glob -nocomplain [file join $source_dir *.v]]] {
         if {[file tail $source_file] eq "m3_axi_ram_storage_portable.v" ||
@@ -49,6 +50,7 @@ foreach source_dir $source_dirs {
     }
 }
 ensure_source sources_1 [file join $project_dir src m3e_zynq_top.v]
+ensure_source sources_1 [file join $project_dir src m3e_zynq_boot_ram.v]
 ensure_source sources_1 \
     [file join $project_dir src m3_axi_ram_storage_xpm.v]
 ensure_source sources_1 \
@@ -57,6 +59,10 @@ ensure_source sources_1 [file join $env(XILINX_VIVADO) \
     data ip xpm xpm_memory hdl xpm_memory.sv]
 
 foreach stale_file [get_files -quiet *m3_fpga_ram_64k.v] {
+    remove_files -quiet -fileset sources_1 $stale_file
+}
+foreach stale_file \
+        [get_files -quiet *m3e_zynq_boot_rom.v] {
     remove_files -quiet -fileset sources_1 $stale_file
 }
 foreach stale_file \

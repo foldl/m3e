@@ -2,7 +2,7 @@ ENTRY(Boot_Handler)
 
 MEMORY
 {
-    BOOT (rx) : ORIGIN = 0x00000000, LENGTH = 64K
+    BOOT (rx) : ORIGIN = 0x00000000, LENGTH = 4K
 }
 
 SECTIONS

@@ -8,6 +8,8 @@
 module tb_tang_m3_soc_thumb2_uart #(
     parameter integer ENABLE_DEBUG = 1,
     parameter integer ENABLE_CACHES = 0,
+    parameter integer ENABLE_DCACHE = ENABLE_CACHES,
+    parameter integer CACHE_FLASH_ONLY = 0,
     parameter MEMFILE = "",
     parameter real CLOCK_HALF_NS = 5.0,
     parameter integer UART_BIT_NS = 1170
@@ -107,6 +109,7 @@ module tb_tang_m3_soc_thumb2_uart #(
     reg uart_rx_sync_previous = 1'b1;
     reg [7:0] uart_last_rx = 8'b0;
     reg external_uart_apb_seen = 1'b0;
+    reg cacheable_instruction_seen = 1'b0;
     reg [7:0] uart_received [0:10];
     integer uart_char_index = 0;
     integer debug_cycle = 0;
@@ -115,11 +118,12 @@ module tb_tang_m3_soc_thumb2_uart #(
     assign qspi_io_in = qspi_io_oe ? qspi_io_out : 4'b0000;
     assign swdio = 1'bz;
 
-    cortex_m3_soc #(
+    cortex_m3_soc_ahb #(
         .ENABLE_MPU(1'b0),
         .ENABLE_DEBUG(ENABLE_DEBUG),
         .ENABLE_CACHES(ENABLE_CACHES),
-        .USE_AHB(1'b1)
+        .ENABLE_DCACHE(ENABLE_DCACHE),
+        .CACHE_FLASH_ONLY(CACHE_FLASH_ONLY)
     ) dut (
         .clk(clk),
         .reset_n(reset_n),
@@ -202,8 +206,12 @@ module tb_tang_m3_soc_thumb2_uart #(
 
     reg [1023:0] memory_image_path;
     initial begin
-        if (!$value$plusargs("MEMFILE=%s", memory_image_path))
-            memory_image_path = "firmware.hex";
+        if (!$value$plusargs("MEMFILE=%s", memory_image_path)) begin
+            if (MEMFILE != "")
+                memory_image_path = MEMFILE;
+            else
+                memory_image_path = "firmware.hex";
+        end
         $readmemh(memory_image_path, memory.storage.mem_q);
     end
 
@@ -259,6 +267,12 @@ module tb_tang_m3_soc_thumb2_uart #(
                              lockup, fault);
                     failures = failures + 1;
                 end
+                if (CACHE_FLASH_ONLY && cacheable_instruction_seen) begin
+                    $display(
+                        "FAIL: RAM/ROM instruction fetch was cacheable"
+                    );
+                    failures = failures + 1;
+                end
                 if (failures == 0) begin
                     if (ENABLE_CACHES)
                         $display("PASS: cache-enabled SoC Thumb-2 UART Hello world");
@@ -280,37 +294,43 @@ module tb_tang_m3_soc_thumb2_uart #(
             receive_uart_frame();
 
     always @(posedge clk) begin
+        if (reset_n && instr_cacheable)
+            cacheable_instruction_seen <= 1'b1;
+    end
+
+    always @(posedge clk) begin
         if (reset_n) begin
             debug_cycle <= debug_cycle + 1;
             if (($test$plusargs("TRACE") && debug_cycle < 300) ||
                 $test$plusargs("TRACEALL"))
                 $display("TRACE c=%0d state=%0d boot=%0d pc=%08h r0=%08h r1=%08h r2=%08h r3=%08h nzcv=%b%b%b%b ireq=%b irdy=%b ierr=%b iaddr=%08h iahb=%08h irdata=%08h iv=%b ipc=%08h op=%02h sub=%02h illegal=%b unsup=%b lockup=%b fault=%b uart_ctrl=%02h baud=%0d tx_count=%0d tx_state=%b txd=%b",
-                         debug_cycle, dut.cpu.core_state_q,
-                         dut.cpu.boot_phase_q, dut.cpu.architectural_pc_q,
-                         dut.cpu.regfile.r0_q,
-                         dut.cpu.regfile.r1_q, dut.cpu.regfile.r2_q,
-                         dut.cpu.regfile.r3_q,
-                         dut.cpu.flag_n, dut.cpu.flag_z,
-                         dut.cpu.flag_c, dut.cpu.flag_v,
-                         dut.core_instr_req, dut.core_instr_ready,
-                         dut.core_instr_error, dut.core_instr_addr,
-                         dut.instruction_ahb_haddr,
-                         dut.core_instr_rdata, dut.cpu.instruction_valid,
-                         dut.cpu.instruction_pc, dut.cpu.dec_op_group,
-                         dut.cpu.dec_sub_op, dut.cpu.dec_illegal,
-                         dut.cpu.dec_unsupported, lockup, fault,
-                         dut.uart.control_q, dut.uart.bauddiv_q,
-                         dut.uart.tx_count_q, dut.uart.tx_state_q,
+                         debug_cycle, dut.soc.cpu.core_state_q,
+                         dut.soc.cpu.boot_phase_q,
+                         dut.soc.cpu.architectural_pc_q,
+                         dut.soc.cpu.regfile.r0_q,
+                         dut.soc.cpu.regfile.r1_q, dut.soc.cpu.regfile.r2_q,
+                         dut.soc.cpu.regfile.r3_q,
+                         dut.soc.cpu.flag_n, dut.soc.cpu.flag_z,
+                         dut.soc.cpu.flag_c, dut.soc.cpu.flag_v,
+                         dut.soc.core_instr_req, dut.soc.core_instr_ready,
+                         dut.soc.core_instr_error, dut.soc.core_instr_addr,
+                         dut.soc.instruction_ahb_haddr,
+                         dut.soc.core_instr_rdata, dut.soc.cpu.instruction_valid,
+                         dut.soc.cpu.instruction_pc, dut.soc.cpu.dec_op_group,
+                         dut.soc.cpu.dec_sub_op, dut.soc.cpu.dec_illegal,
+                         dut.soc.cpu.dec_unsupported, lockup, fault,
+                         dut.soc.uart.control_q, dut.soc.uart.bauddiv_q,
+                         dut.soc.uart.tx_count_q, dut.soc.uart.tx_state_q,
                          uart_txd);
             if ($test$plusargs("DIVTRACE") &&
-                ((dut.cpu.core_state_q == 5'd6) || dut.cpu.div_done))
+                ((dut.soc.cpu.core_state_q == 5'd6) || dut.soc.cpu.div_done))
                 $display("DIVTRACE c=%0d state=%0d busy=%b done=%b numerator=%08h denominator=%08h quotient=%08h cycles=%0d",
-                         debug_cycle, dut.cpu.core_state_q,
-                         dut.cpu.div_busy, dut.cpu.div_done,
-                         dut.cpu.divider.numerator,
-                         dut.cpu.divider.denominator,
-                         dut.cpu.div_quotient,
-                         dut.cpu.divider.cycles_remaining_q);
+                         debug_cycle, dut.soc.cpu.core_state_q,
+                         dut.soc.cpu.div_busy, dut.soc.cpu.div_done,
+                         dut.soc.cpu.divider.numerator,
+                         dut.soc.cpu.divider.denominator,
+                         dut.soc.cpu.div_quotient,
+                         dut.soc.cpu.divider.cycles_remaining_q);
         end
     end
 
@@ -324,40 +344,41 @@ module tb_tang_m3_soc_thumb2_uart #(
             uart_txd_previous <= uart_txd;
             if (uart_txd_previous && !uart_txd)
                 uart_txd_fall_edges <= uart_txd_fall_edges + 1;
-            if (dut.uart.rx_push)
+            if (dut.soc.uart.rx_push)
                 uart_rx_frames <= uart_rx_frames + 1;
-            if (dut.uart.rx_push)
-                uart_last_rx <= dut.uart.rx_shift_q;
-            if (dut.uart.rx_apb_pop)
+            if (dut.soc.uart.rx_push)
+                uart_last_rx <= dut.soc.uart.rx_shift_q;
+            if (dut.soc.uart.rx_apb_pop)
                 uart_rx_pops <= uart_rx_pops + 1;
             if ($test$plusargs("PERIPHTRACE") &&
-                dut.core_data_req && dut.core_data_ready) begin
+                dut.soc.core_data_req && dut.soc.core_data_ready) begin
                 $display("PERIPHTRACE t=%0t we=%b addr=%08h wdata=%08h rdata=%08h",
-                         $time, dut.core_data_we, dut.core_data_addr,
-                         dut.core_data_wdata, dut.core_data_rdata);
+                         $time, dut.soc.core_data_we, dut.soc.core_data_addr,
+                         dut.soc.core_data_wdata, dut.soc.core_data_rdata);
                 $display("PERIPHTRACE burst=%08h apb=%08h periph=%08h uart=%08h sel=%b pready=%b rx_empty=%b rx_count=%0d pop=%b pops=%0d",
-                         dut.data_burst_rdata[31:0],
-                         dut.data_apb_rdata[31:0],
-                         dut.peripheral_apb_prdata,
-                         dut.uart_apb_prdata,
-                         dut.uart_selected,
-                         dut.uart_apb_pready,
-                         dut.uart.rx_empty,
-                         dut.uart.rx_count_q,
-                         dut.uart.rx_apb_pop,
+                         dut.soc.data_burst_rdata[31:0],
+                         dut.soc.data_apb_rdata[31:0],
+                         dut.soc.peripheral_apb_prdata,
+                         dut.soc.uart_apb_prdata,
+                         dut.soc.uart_selected,
+                         dut.soc.uart_apb_pready,
+                         dut.soc.uart.rx_empty,
+                         dut.soc.uart.rx_count_q,
+                         dut.soc.uart.rx_apb_pop,
                          uart_rx_pops);
             end
             if ($test$plusargs("UARTTRACE") &&
                 ((uart_txd !== uart_txd_previous) ||
-                 (dut.uart.rx_sync_q !== uart_rx_sync_previous) ||
-                 (dut.uart.rx_state_q != 2'd0))) begin
+                 (dut.soc.uart.rx_sync_q !== uart_rx_sync_previous) ||
+                 (dut.soc.uart.rx_state_q != 2'd0))) begin
                 $display("UARTTRACE t=%0t txd=%b rxd=%b sync=%b prev=%b state=%0d bit=%0d baud=%0d half=%0d",
-                         $time, uart_txd, uart_rxd, dut.uart.rx_sync_q,
-                         dut.uart.rx_sync_previous_q, dut.uart.rx_state_q,
-                         dut.uart.rx_bit_index_q, dut.uart.rx_baud_count_q,
-                         dut.uart.rx_half_div);
+                         $time, uart_txd, uart_rxd, dut.soc.uart.rx_sync_q,
+                         dut.soc.uart.rx_sync_previous_q, dut.soc.uart.rx_state_q,
+                         dut.soc.uart.rx_bit_index_q,
+                         dut.soc.uart.rx_baud_count_q,
+                         dut.soc.uart.rx_half_div);
             end
-            uart_rx_sync_previous <= dut.uart.rx_sync_q;
+            uart_rx_sync_previous <= dut.soc.uart.rx_sync_q;
         end
     end
 

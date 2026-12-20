@@ -85,7 +85,11 @@ module cortex_m3_core #(
     output wire        data_bufferable,
     output wire        data_shareable,
     output wire        icache_enable,
-    output wire        dcache_enable
+    output wire        dcache_enable,
+    // One-cycle pulse for AIRCR.SYSRESETREQ/VECTRESET. This resets only the
+    // processor/SCS domain, so the SoC uses it to invalidate caches that are
+    // otherwise reset by the board-level reset.
+    output wire        processor_reset
 );
 `include "cortex_m3_encoding.vh"
 
@@ -932,6 +936,7 @@ module cortex_m3_core #(
     assign core_halted = debug_halted_q;
     assign core_reg_ready = debug_register_transfer;
     assign core_retired = debug_instruction_retired_q;
+    assign processor_reset = scs_processor_reset;
 
     assign rf_sp_bank_override =
         debug_register_write &&

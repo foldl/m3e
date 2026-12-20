@@ -40,12 +40,15 @@ The current M3E-4 implementation includes:
   burst masters, internal QSPI/GPIO/UART decode, external bus/APB fallback
   apertures, a shared legacy/external debug APB router, and physical SWD/JTAG
   pins
+- `cortex_m3_soc_ahb`, the AHB-only integration used by the FPGA tops; its
+  interface contains no AXI ports, while the optional AXI profile remains
+  available through `cortex_m3_soc`
 
 ## SoC Block Diagram
 
 The diagram shows the current Zynq-7020 flash configuration. It uses the
-AHB-Lite profile so the processor, instruction cache, and DAP all reach the
-same QSPI/W25Q64 engine.
+AHB-only integration so the processor, instruction cache, and DAP all reach
+the same QSPI/W25Q64 engine.
 
 ```mermaid
 flowchart LR
@@ -65,6 +68,7 @@ flowchart LR
         end
 
         subgraph MEM["Memory"]
+            BOOT["4 KiB initialized boot RAM<br/>0x00000000<br/>reset + jump to flash"]
             RAMI["32 KiB XPM instruction bank"]
             RAMD["32 KiB XPM data bank<br/>writes mirrored to I bank"]
             FLASH["QSPI controller + W25Q64<br/>XIP / program / erase engine"]
@@ -87,8 +91,10 @@ flowchart LR
         SWJ -.->|"DAP system-memory access"| DFAB
         SWJ -->|"debug APB"| SYSDBG
 
+        IFAB -->|"reset vectors / boot code"| BOOT
         IFAB --> RAMI
         IFAB -->|"XIP read<br/>0x00010000-0x0080FFFF"| FLASH
+        DFAB -->|"boot literals / DAP update"| BOOT
         DFAB --> RAMD
         DFAB -->|"XIP write / indirect QSPI<br/>0x40000000"| FLASH
         DFAB --> GPIO
@@ -152,11 +158,22 @@ the Zynq processing system.
 - The GPIO controller is present, but no external GPIO pads are assigned
   because no board GPIO pin map is currently provided.
 
-The Zynq build enables the instruction cache and uses the
-`m3_w25q64_ahb` execute-in-place and programming engine. The complete 8 MiB
+The Zynq build enables the instruction cache only for the flash XIP window and
+uses the `m3_w25q64_ahb` execute-in-place and programming engine. Boot RAM and
+ordinary system RAM remain executable but bypass the instruction cache. The
+complete 8 MiB
 flash window is mapped at `0x0001_0000-0x0080_FFFF`; the indirect QSPI
-registers remain at `0x4000_0000`. The AHB RAM wrapper under `rtl/` is
-vendor-neutral. The Zynq build selects the two-bank Xilinx XPM backend in
+registers remain at `0x4000_0000`. A bitstream-initialized 4 KiB XPM boot RAM
+owns `0x0000_0000-0x0000_0FFF`. It exits retained flash modes, prepares QE for
+the optional indirect quad path, loads the initial stack pointer, relocates
+VTOR, enables ICache, and branches to flash. Because its physical storage is
+writable RAM, CMSIS-DAP can replace the bootloader without rebuilding the FPGA
+image; the replacement persists across core resets and is lost when the FPGA is
+reconfigured. A debugger-initiated processor reset invalidates the instruction
+cache and XIP line caches without erasing boot RAM, so the updated bootloader
+is fetched from its first instruction. The 32 KiB XPM RAM is mapped only at
+`0x2000_0000-0x2000_7FFF` and is not preloaded with firmware. The Zynq build
+selects the two-bank backend in
 `synth/z7020/src/m3_ahb_ram_storage_xpm.v`; simulation uses the portable AHB
 backend in `rtl/memory/m3_ahb_ram_storage_portable.v`.
 
@@ -170,8 +187,10 @@ $env:CMSIS_DIR = "<CMSIS>\Include"
 The project includes the Vivado regression and implementation flow. A
 CMSIS-DAP probe can erase, program, verify, and boot an application in the
 W25Q64; the 50-digit Pi example has been run successfully from flash through
-the instruction cache. The current implementation uses 12,743 LUTs and closes
-timing with WNS `+14.969 ns`. See the
+the instruction cache. XIP line fills use stateless `3Bh` Fast Read Dual Output;
+the bootloader can select either 3Bh dual or 03h single-lane through QSPI
+`XIP_MODE`; IO2/IO3 remain actively high as `/WP` and `/HOLD` throughout the
+data phase. The indirect QSPI controller retains generic `6Bh` quad support. See the
 [Zynq-7020 guide](synth/z7020/README.md) for all commands and pin details.
 
 ## Requirements
@@ -228,6 +247,7 @@ failure. Direct commands for focused benches are listed in
 | `docs/` | architecture, compatibility, subsystem contracts, plan, and test notes |
 | `rtl/cortex_m3_core.v` | reusable processor core with ready/error memory and debug/trace ports |
 | `rtl/cortex_m3_soc.v` | M3E-4 SoC wrapper with caches, MPU, debug, selectable AHB/AXI memory fabric, APB peripherals, and SWJ-DP |
+| `rtl/cortex_m3_soc_ahb.v` | AHB-only SoC facade used by the Tang-20K and Zynq-7020 integrations |
 | `rtl/core/` | fetch, decode, datapath, register, and bus modules |
 | `rtl/subsystem/` | NVIC, SysTick, SCB, and exception support |
 | `rtl/cache/` | associative instruction and data caches |

@@ -7,6 +7,9 @@ create_generated_clock -name clk_sys -source [get_ports clk] -divide_by 2 \
 set_property PULLUP true [get_ports reset_n]
 set_property PULLUP true [get_ports uart_rxd]
 set_property PULLUP true [get_ports swdio]
+set_property PULLUP true [get_ports {spi_sclk spi_cs_n}]
+set_property PULLUP true \
+    [get_ports {spi_io[0] spi_io[1] spi_io[2] spi_io[3]}]
 
 set_property -dict {PACKAGE_PIN M19 IOSTANDARD LVCMOS33} [get_ports clk]
 set_property -dict {PACKAGE_PIN G21 IOSTANDARD LVCMOS33} [get_ports reset_n]

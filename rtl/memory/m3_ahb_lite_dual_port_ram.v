@@ -1,7 +1,9 @@
 `timescale 1ns/1ps
 
 // Parameterized byte-writable memory with independent AHB-Lite instruction and
-// data ports. Both 0x0000_0000 and 0x2000_0000 alias the same physical RAM.
+// data ports. By default both 0x0000_0000 and 0x2000_0000 alias the same
+// physical RAM. The alias controls let a board place a separate initialized
+// boot RAM in the low vector window without also exposing it at 0x2000_0000.
 //
 // Each port accepts one AHB address phase at a time and returns one wait state
 // while the synchronous storage backend performs a read. HWSTRB supplies the
@@ -9,7 +11,9 @@
 module m3_ahb_lite_dual_port_ram #(
     parameter FIRMWARE_HEX = "firmware.hex",
     parameter integer RAM_BYTES = 32768,
-    parameter LOAD_FIRMWARE = 1
+    parameter LOAD_FIRMWARE = 1,
+    parameter ENABLE_LOW_ALIAS = 1,
+    parameter ENABLE_HIGH_ALIAS = 1
 ) (
     input  wire        clk,
     input  wire        reset_n,
@@ -60,8 +64,9 @@ module m3_ahb_lite_dual_port_ram #(
         begin
             window = address >> RAM_ADDR_BITS;
             address_in_ram =
-                (window == 32'd0) ||
-                (window == (32'h2000_0000 >> RAM_ADDR_BITS));
+                (ENABLE_LOW_ALIAS && (window == 32'd0)) ||
+                (ENABLE_HIGH_ALIAS &&
+                 (window == (32'h2000_0000 >> RAM_ADDR_BITS)));
         end
     endfunction
 

@@ -2,6 +2,7 @@ set_device -name GW2A-18C GW2A-LV18PG256C8/I7
 
 add_file "../../rtl/cortex_m3_core.v"
 add_file "../../rtl/cortex_m3_soc.v"
+add_file "../../rtl/cortex_m3_soc_ahb.v"
 add_file "src/m3e_top.v"
 add_file "src/m3e.cst"
 add_file "src/m3e.sdc"

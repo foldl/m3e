@@ -10,8 +10,8 @@ file delete -force $work_dir
 file mkdir $work_dir
 file mkdir [file join $work_dir impl]
 file copy -force \
-    [file join $project_dir impl firmware_bytes.hex] \
-    [file join $work_dir impl firmware_bytes.hex]
+    [file join $repo_root build z7020_sim firmware.hex] \
+    [file join $work_dir impl firmware.hex]
 cd $work_dir
 
 set sources [list]
@@ -26,7 +26,6 @@ foreach source_dir [list core bus cache debug memory peripherals subsystem] {
     }
 }
 lappend sources \
-    [file join $repo_root sim m3_axi_shared_memory_model.v] \
     [file join $repo_root sim m3_apb_test_reg.v] \
     [file join $repo_root sim tb_tang_m3_soc_thumb2_uart.v] \
     [file join $repo_root sim tb_z7020_hello.v]

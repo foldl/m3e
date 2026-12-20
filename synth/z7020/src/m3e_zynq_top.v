@@ -35,6 +35,12 @@ module m3e_zynq_top (
     wire        i_hreadyout;
     wire        i_hresp;
     wire [31:0] i_hrdata;
+    wire        i_boot_hreadyout;
+    wire        i_boot_hresp;
+    wire [31:0] i_boot_hrdata;
+    wire        i_ram_hreadyout;
+    wire        i_ram_hresp;
+    wire [31:0] i_ram_hrdata;
 
     wire [31:0] d_haddr;
     wire [2:0]  d_hsize;
@@ -45,6 +51,12 @@ module m3e_zynq_top (
     wire        d_hreadyout;
     wire        d_hresp;
     wire [31:0] d_hrdata;
+    wire        d_boot_hreadyout;
+    wire        d_boot_hresp;
+    wire [31:0] d_boot_hrdata;
+    wire        d_ram_hreadyout;
+    wire        d_ram_hresp;
+    wire [31:0] d_ram_hrdata;
 
     wire        apb_psel;
     wire        apb_penable;
@@ -61,6 +73,19 @@ module m3e_zynq_top (
     wire [3:0]  spi_io_in;
 
     wire [31:0] gpio_pad;
+
+    // A bitstream-initialized RAM owns the low vector window. Its data port is
+    // writable, allowing DAP to replace the bootloader without rebuilding the
+    // FPGA image. The larger system RAM is mapped only at 0x2000_0000.
+    wire i_boot_selected = (i_haddr[31:12] == 20'b0);
+    wire d_boot_selected = (d_haddr[31:12] == 20'b0);
+
+    assign i_hreadyout = i_boot_selected ? i_boot_hreadyout : i_ram_hreadyout;
+    assign i_hresp     = i_boot_selected ? i_boot_hresp : i_ram_hresp;
+    assign i_hrdata    = i_boot_selected ? i_boot_hrdata : i_ram_hrdata;
+    assign d_hreadyout = d_boot_selected ? d_boot_hreadyout : d_ram_hreadyout;
+    assign d_hresp     = d_boot_selected ? d_boot_hresp : d_ram_hresp;
+    assign d_hrdata    = d_boot_selected ? d_boot_hrdata : d_ram_hrdata;
 
     // M19 supplies 40 MHz. The SoC uses a divide-by-two fabric clock routed
     // through a global buffer so implementation stays comfortably below the
@@ -111,16 +136,19 @@ module m3e_zynq_top (
 
     assign gpio_pad = 32'bz;
 
-    cortex_m3_soc #(
+    cortex_m3_soc_ahb #(
         .ENABLE_MPU(1'b0),
         .ENABLE_DEBUG(1'b1),
         .ENABLE_TRACE(1'b0),
         .ENABLE_CACHES(1'b1),
         .ENABLE_DCACHE(1'b0),
-        .USE_AHB(1'b1),
         .ENABLE_QSPI_FLASH(1'b1),
-        // 20 MHz clk_sys / (2 * 2) = 5 MHz QSPI SCLK.
-        .FLASH_CLOCK_DIV(2)
+        // The dedicated 3Bh line reader uses the same conservative divider
+        // as the hardware-proven Tang transport: 385 kHz at 20 MHz.
+        .FLASH_CLOCK_DIV(26),
+        // Only flash XIP benefits from caching. Boot RAM and system RAM stay
+        // directly executable and immediately coherent with DAP updates.
+        .CACHE_FLASH_ONLY(1)
     ) soc (
         .clk(clk_sys),
         .reset_n(sys_reset_n),
@@ -186,33 +214,67 @@ module m3e_zynq_top (
         .trace_ready(1'b1)
     );
 
+    m3e_zynq_boot_ram #(
+        .BOOT_INIT_FILE("../../src/bootloader.mem")
+    ) boot_ram (
+        .clk(clk_sys),
+        .reset_n(sys_reset_n),
+
+        .i_s_ahb_haddr(i_haddr),
+        .i_s_ahb_hsize(i_hsize),
+        .i_s_ahb_htrans(i_htrans & {2{i_boot_selected}}),
+        .i_s_ahb_hwrite(i_hwrite),
+        .i_s_ahb_hprot(4'b0010),
+        .i_s_ahb_hwdata(32'b0),
+        .i_s_ahb_hstrb(4'b0),
+        .i_s_ahb_hready(i_boot_hreadyout),
+        .i_s_ahb_hreadyout(i_boot_hreadyout),
+        .i_s_ahb_hresp(i_boot_hresp),
+        .i_s_ahb_hrdata(i_boot_hrdata),
+
+        .d_s_ahb_haddr(d_haddr),
+        .d_s_ahb_hsize(d_hsize),
+        .d_s_ahb_htrans(d_htrans & {2{d_boot_selected}}),
+        .d_s_ahb_hwrite(d_hwrite),
+        .d_s_ahb_hprot(4'b0011),
+        .d_s_ahb_hwdata(d_hwdata),
+        .d_s_ahb_hstrb(d_hstrb),
+        .d_s_ahb_hready(d_boot_hreadyout),
+        .d_s_ahb_hreadyout(d_boot_hreadyout),
+        .d_s_ahb_hresp(d_boot_hresp),
+        .d_s_ahb_hrdata(d_boot_hrdata)
+    );
+
     m3_ahb_lite_dual_port_ram #(
-        .FIRMWARE_HEX("../../src/firmware.mem"),
-        .RAM_BYTES(32768)
+        .FIRMWARE_HEX("none"),
+        .RAM_BYTES(32768),
+        .LOAD_FIRMWARE(1'b0),
+        .ENABLE_LOW_ALIAS(1'b0),
+        .ENABLE_HIGH_ALIAS(1'b1)
     ) memory (
         .clk(clk_sys),
         .reset_n(sys_reset_n),
 
         .i_s_ahb_haddr(i_haddr),
         .i_s_ahb_hsize(i_hsize),
-        .i_s_ahb_htrans(i_htrans),
+        .i_s_ahb_htrans(i_htrans & {2{!i_boot_selected}}),
         .i_s_ahb_hwrite(i_hwrite),
         .i_s_ahb_hwdata(i_hwdata),
         .i_s_ahb_hstrb(i_hstrb),
-        .i_s_ahb_hready(i_hreadyout),
-        .i_s_ahb_hreadyout(i_hreadyout),
-        .i_s_ahb_hresp(i_hresp),
-        .i_s_ahb_hrdata(i_hrdata),
+        .i_s_ahb_hready(i_ram_hreadyout),
+        .i_s_ahb_hreadyout(i_ram_hreadyout),
+        .i_s_ahb_hresp(i_ram_hresp),
+        .i_s_ahb_hrdata(i_ram_hrdata),
 
         .d_s_ahb_haddr(d_haddr),
         .d_s_ahb_hsize(d_hsize),
-        .d_s_ahb_htrans(d_htrans),
+        .d_s_ahb_htrans(d_htrans & {2{!d_boot_selected}}),
         .d_s_ahb_hwrite(d_hwrite),
         .d_s_ahb_hwdata(d_hwdata),
         .d_s_ahb_hstrb(d_hstrb),
-        .d_s_ahb_hready(d_hreadyout),
-        .d_s_ahb_hreadyout(d_hreadyout),
-        .d_s_ahb_hresp(d_hresp),
-        .d_s_ahb_hrdata(d_hrdata)
+        .d_s_ahb_hready(d_ram_hreadyout),
+        .d_s_ahb_hreadyout(d_ram_hreadyout),
+        .d_s_ahb_hresp(d_ram_hresp),
+        .d_s_ahb_hrdata(d_ram_hrdata)
     );
 endmodule

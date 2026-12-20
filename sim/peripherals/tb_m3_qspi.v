@@ -11,6 +11,7 @@ module tb_m3_qspi;
     localparam [11:0] REG_RX_DATA    = 12'h01C;
     localparam [11:0] REG_IRQ_ENABLE = 12'h020;
     localparam [11:0] REG_IRQ_STATUS = 12'h024;
+    localparam [11:0] REG_XIP_MODE   = 12'h040;
 
     localparam [1:0] LANES_1 = 2'd0;
     localparam [1:0] LANES_2 = 2'd1;
@@ -526,6 +527,14 @@ module tb_m3_qspi;
                     "TX_DATA read returns zero");
         expect_read(REG_RX_DATA, 32'h0000_0000,
                     "empty RX_DATA read returns zero");
+        expect_read(REG_XIP_MODE, 32'h0000_0001,
+                    "reset XIP_MODE defaults to dual");
+        axi_write(REG_XIP_MODE, 32'h0000_0000, 4'h1, response);
+        expect_read(REG_XIP_MODE, 32'h0000_0000,
+                    "XIP_MODE selects single");
+        axi_write(REG_XIP_MODE, 32'h0000_0003, 4'h1, response);
+        expect_read(REG_XIP_MODE, 32'h0000_0001,
+                    "XIP_MODE reserves upper bits and restores dual");
 
         axi_write(REG_CONTROL, 32'h0002_0001, 4'hF, response);
         if (response !== 2'b00)
@@ -608,7 +617,7 @@ module tb_m3_qspi;
             8'hEB, 32'h89AB_CDEF, 8'd4, 1'b1, 4, 3, "quad read mode3"
         );
         repeat (3) @(posedge clk);
-        expect_read(REG_STATUS, 32'h0002_4702,
+        expect_read(REG_STATUS, 32'h0002_4B02,
                     "quad read done/count status");
         for (index = 0; index < 4; index = index + 1) begin
             axi_read(REG_RX_DATA, value, response);
@@ -624,10 +633,10 @@ module tb_m3_qspi;
         axi_write(REG_STATUS, 32'h0000_0002, 4'h1, response);
 
         // Mixed phase widths: command 1 lane, address 2 lanes, data 4 lanes.
-        expected_data[0] = 8'hA9;
-        expected_data[1] = 8'hAA;
-        expected_data[2] = 8'hAB;
-        expected_data[3] = 8'hAC;
+        expected_data[0] = 8'hA5;
+        expected_data[1] = 8'hA6;
+        expected_data[2] = 8'hA7;
+        expected_data[3] = 8'hA8;
         axi_write(REG_CLOCK_DIV, 32'h0000_0001, 4'hF, response);
         axi_write(REG_ADDRESS, 32'h0BAD_F00D, 4'hF, response);
         axi_write(REG_LENGTH, 32'h0000_0004, 4'hF, response);
@@ -638,7 +647,7 @@ module tb_m3_qspi;
             8'h5A, 32'h0BAD_F00D, 8'd1, 1'b0, 4, 1, "mixed mode2"
         );
         repeat (3) @(posedge clk);
-        expect_read(REG_STATUS, 32'h0002_0312,
+        expect_read(REG_STATUS, 32'h0002_0712,
                     "mixed transfer done/count status");
         axi_write(REG_IRQ_STATUS, 32'h0000_0001, 4'h1, response);
         axi_write(REG_STATUS, 32'h0000_0002, 4'h1, response);
@@ -655,7 +664,7 @@ module tb_m3_qspi;
         repeat (20) @(posedge clk);
         if (cs_assertions != serial_cs_start || sclk_edges != index)
             fail("invalid LENGTH generated external bus activity");
-        expect_read(REG_STATUS, 32'h0002_0350,
+        expect_read(REG_STATUS, 32'h0002_0750,
                     "invalid LENGTH COMMAND_ERROR status");
         expect_read(REG_IRQ_STATUS, 32'h0000_0002,
                     "command-error IRQ status");
@@ -677,10 +686,42 @@ module tb_m3_qspi;
         repeat (20) @(posedge clk);
         if (cs_assertions != serial_cs_start || sclk_edges != index)
             fail("illegal lane selection generated external bus activity");
-        expect_read(REG_STATUS, 32'h0002_0350,
+        expect_read(REG_STATUS, 32'h0002_0750,
                     "illegal lane COMMAND_ERROR status");
         axi_write(REG_IRQ_STATUS, 32'h0000_0002, 4'h1, response);
         axi_write(REG_STATUS, 32'h0000_0040, 4'h1, response);
+
+        // A read must launch with an empty TX FIFO: read-only commands do
+        // not preload or consume transmit data.
+        @(negedge clk);
+        reset_n = 1'b0;
+        repeat (3) @(posedge clk);
+        @(negedge clk);
+        reset_n = 1'b1;
+        repeat (2) @(posedge clk);
+        expect_read(REG_STATUS, 32'h0000_0014,
+                    "reset before empty-FIFO read");
+        axi_write(REG_CONTROL, 32'h0000_0001, 4'hF, response);
+        axi_write(REG_CLOCK_DIV, 32'h0000_0000, 4'hF, response);
+        axi_write(REG_ADDRESS, 32'h1234_5678, 4'hF, response);
+        axi_write(REG_LENGTH, 32'h0000_0002, 4'hF, response);
+        response_data[0] = 8'h5A;
+        response_data[1] = 8'hC3;
+        launch_and_check(
+            command_word(1'b1, 1'b1, 8'h03, LANES_1, LANES_1,
+                         LANES_1, 2'd0, 8'd0),
+            LANES_1, LANES_1, LANES_1, 2'd0,
+            8'h03, 32'h1234_5678, 8'd0, 1'b1, 2, 0,
+            "empty-FIFO read"
+        );
+        repeat (3) @(posedge clk);
+        expect_read(REG_STATUS, 32'h0000_2006,
+                    "empty-FIFO read completion");
+        for (index = 0; index < 2; index = index + 1) begin
+            axi_read(REG_RX_DATA, value, response);
+            if (response !== 2'b00 || value[7:0] !== response_data[index])
+                fail("empty-FIFO read returned incorrect data");
+        end
 
         axi_write(32'h0000_0100, 32'h1234_5678, 4'hF, response);
         if (response !== 2'b10)

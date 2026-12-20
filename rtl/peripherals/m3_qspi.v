@@ -2,6 +2,8 @@
 
 // AHB-Lite/AXI4 single/dual/quad SPI controller with indirect byte FIFOs.
 // CONTROL[24] enables conventional 4-wire SPI: IO0 is MOSI and IO1 is MISO.
+// CONTROL[25] selects W25Q-compatible multi-lane bit ordering: IO3/IO1 carry
+// the most-significant bit in quad/dual phases instead of IO0.
 //
 // COMMAND captures one complete transaction configuration and preloads a
 // private byte buffer from the TX FIFO before chip select is asserted. This
@@ -84,6 +86,7 @@ module m3_qspi #(
     output reg         flash_quad_enable_req,
     output reg         flash_wren_req,
     output reg         flash_reset_req,
+    output reg         flash_xip_mode,
     output wire        flash_error_clear,
     output wire        indirect_busy
 );
@@ -103,6 +106,7 @@ module m3_qspi #(
     localparam [11:0] REG_FLASH_DEBUG_DATA = 12'h034;
     localparam [11:0] REG_FLASH_DEBUG_ADDR = 12'h038;
     localparam [11:0] REG_FLASH_DEBUG_WIRE = 12'h03C;
+    localparam [11:0] REG_XIP_MODE       = 12'h040;
 
     localparam [3:0] ST_IDLE  = 4'd0;
     localparam [3:0] ST_LOAD  = 4'd1;
@@ -147,7 +151,8 @@ module m3_qspi #(
         (register_offset == REG_FLASH_ID) ||
         (register_offset == REG_FLASH_DEBUG_DATA) ||
         (register_offset == REG_FLASH_DEBUG_ADDR) ||
-        (register_offset == REG_FLASH_DEBUG_WIRE);
+        (register_offset == REG_FLASH_DEBUG_WIRE) ||
+        (register_offset == REG_XIP_MODE);
     wire        register_write = reg_req && reg_ready && reg_we;
     wire        register_read  = reg_req && reg_ready && !reg_we;
     wire [31:0] write_mask = {
@@ -185,6 +190,8 @@ module m3_qspi #(
     reg [31:0] active_command_q;
     reg [31:0] active_address_q;
     reg [4:0]  active_length_q;
+    reg [2:0]  active_address_bytes_q;
+    reg        active_flash_lane_order_q;
     reg [7:0]  tx_buffer_q [0:15];
     reg [3:0]  copy_index_q;
 
@@ -215,12 +222,15 @@ module m3_qspi #(
     reg [31:0] address_merged;
     reg [31:0] length_merged;
     reg [1:0]  irq_enable_merged;
+    reg [2:0]  decoded_address_bytes;
 
     reg        command_start;
     wire       command_lanes_legal =
         (command_next[17:16] != 2'b11) &&
         (command_next[19:18] != 2'b11) &&
         (command_next[21:20] != 2'b11);
+    wire       command_address_length_legal =
+        (command_next[4:2] <= 3'd4);
     wire       command_4wire_legal =
         !control_q[24] ||
         ((command_next[17:16] == LANES_1) &&
@@ -229,6 +239,7 @@ module m3_qspi #(
     wire       command_length_legal =
         (length_q >= 32'd1) && (length_q <= 32'd16);
     wire       command_tx_room =
+        command_next[1] ||
         ({1'b0, tx_count_q} >= {1'b0, length_q[4:0]});
     wire [4:0] rx_capacity = 5'd16 - rx_count_q;
     wire       command_rx_room =
@@ -236,10 +247,14 @@ module m3_qspi #(
         ({1'b0, rx_capacity} >= {1'b0, length_q[4:0]});
     wire       command_valid =
         control_q[0] && !busy_q && command_lanes_legal &&
+        command_address_length_legal &&
         command_4wire_legal &&
         command_length_legal && command_tx_room && command_rx_room &&
         !shared_flash_busy;
-    assign     indirect_busy = busy_q;
+    wire       active_read_data = active_command_q[1];
+    // Include the launch event so ownership is claimed immediately after the
+    // accepted COMMAND write, before the serial FSM enters ST_LOAD.
+    assign     indirect_busy = busy_q || launch_event_q;
     assign     flash_error_clear =
         register_write && (register_offset == REG_FLASH_STATUS) &&
         reg_wstrb[0] && reg_wdata[1];
@@ -251,7 +266,8 @@ module m3_qspi #(
     wire       tx_push =
         register_write && (register_offset == REG_TX_DATA) &&
         reg_wstrb[0] && !tx_full;
-    wire       tx_load_pop = (state_q == ST_LOAD);
+    wire       tx_load_pop =
+        (state_q == ST_LOAD) && !active_read_data;
     wire       rx_pop =
         register_read && (register_offset == REG_RX_DATA) && !rx_empty;
     wire [4:0] tx_count_next =
@@ -259,7 +275,8 @@ module m3_qspi #(
         (tx_load_pop ? 5'd1 : 5'd0);
 
     wire [31:0] status_value = {
-        7'b0,
+        6'b0,
+        control_q[25],
         control_q[24],
         control_q[23:16],
         rx_count_q[3:0],
@@ -280,7 +297,6 @@ module m3_qspi #(
         (half_count_q + 32'd1) >= half_div_value;
     wire        active_cpol = active_command_q[23];
     wire        active_cpha = active_command_q[22];
-    wire        active_read_data = active_command_q[1];
     wire [7:0]  active_dummy_cycles = active_command_q[31:24];
     wire        serial_active =
         (state_q == ST_SETUP) ||
@@ -326,6 +342,7 @@ module m3_qspi #(
     reg [7:0]  next_tx_shift;
     reg [31:0] next_address_shift;
     reg [7:0]  next_rx_accum;
+    reg [31:0] active_first_address_shift;
     wire [7:0] rx_head = rx_fifo_q[rx_read_ptr_q];
     wire [7:0] tx_buffer_first = tx_buffer_q[0];
     wire [7:0] tx_buffer_following =
@@ -347,6 +364,13 @@ module m3_qspi #(
             (reg_wdata & write_mask);
         command_start = command_merged[0];
         command_next = {command_merged[31:1], 1'b0};
+        case (command_next[4:2])
+            3'd0: decoded_address_bytes = 3'd4;
+            3'd1: decoded_address_bytes = 3'd3;
+            3'd2: decoded_address_bytes = 3'd2;
+            3'd3: decoded_address_bytes = 3'd1;
+            default: decoded_address_bytes = 3'd0;
+        endcase
         clock_div_merged =
             (clock_div_q & ~write_mask) | (reg_wdata & write_mask);
         address_merged =
@@ -399,14 +423,15 @@ module m3_qspi #(
                     active_spi_4wire_q ? spi_io_in[1] : spi_io_in[0]
                 };
             LANES_2:
-                rx_input_bits = {
-                    2'b0, spi_io_in[0], spi_io_in[1]
-                };
+                rx_input_bits = active_flash_lane_order_q ?
+                    {2'b0, spi_io_in[1], spi_io_in[0]} :
+                    {2'b0, spi_io_in[0], spi_io_in[1]};
             default:
-                rx_input_bits = {
-                    spi_io_in[0], spi_io_in[1],
-                    spi_io_in[2], spi_io_in[3]
-                };
+                rx_input_bits = active_flash_lane_order_q ?
+                    {spi_io_in[3], spi_io_in[2],
+                     spi_io_in[1], spi_io_in[0]} :
+                    {spi_io_in[0], spi_io_in[1],
+                     spi_io_in[2], spi_io_in[3]};
         endcase
     end
 
@@ -428,14 +453,30 @@ module m3_qspi #(
                 LANES_1:
                     spi_io_out_q = {3'b0, tx_shift_q[7]};
                 LANES_2:
-                    spi_io_out_q = {2'b0, tx_shift_q[6], tx_shift_q[7]};
+                    spi_io_out_q = active_flash_lane_order_q ?
+                        {2'b0, tx_shift_q[7], tx_shift_q[6]} :
+                        {2'b0, tx_shift_q[6], tx_shift_q[7]};
                 default:
-                    spi_io_out_q = {
-                        tx_shift_q[4], tx_shift_q[5],
-                        tx_shift_q[6], tx_shift_q[7]
-                    };
+                    spi_io_out_q = active_flash_lane_order_q ?
+                        {tx_shift_q[7], tx_shift_q[6],
+                         tx_shift_q[5], tx_shift_q[4]} :
+                        {tx_shift_q[4], tx_shift_q[5],
+                         tx_shift_q[6], tx_shift_q[7]};
             endcase
         end
+    end
+
+    always @* begin
+        case (active_address_bytes_q)
+            3'd1: active_first_address_shift =
+                {active_address_q[7:0], 24'b0};
+            3'd2: active_first_address_shift =
+                {active_address_q[15:0], 16'b0};
+            3'd3: active_first_address_shift =
+                {active_address_q[23:0], 8'b0};
+            3'd4: active_first_address_shift = active_address_q;
+            default: active_first_address_shift = 32'b0;
+        endcase
     end
 
     always @* begin
@@ -487,6 +528,8 @@ module m3_qspi #(
                     };
                 REG_FLASH_DEBUG_WIRE:
                     reg_rdata = flash_debug_program_wire_data;
+                REG_XIP_MODE:
+                    reg_rdata = {31'b0, flash_xip_mode};
                 default:
                     reg_rdata = 32'b0;
             endcase
@@ -524,12 +567,28 @@ module m3_qspi #(
                     next_bit_cycle = 3'd0;
                     case (phase_q)
                         PH_COMMAND: begin
-                            next_phase       = PH_ADDRESS;
-                            next_phase_index = 4'd0;
-                            next_tx_shift    = address_shift_q[31:24];
+                            if (active_address_bytes_q == 3'd0) begin
+                                if (active_dummy_cycles == 8'd0) begin
+                                    next_phase       = PH_DATA;
+                                    next_phase_index = 4'd0;
+                                    next_rx_accum    = 8'd0;
+                                    if (!active_read_data)
+                                        next_tx_shift = tx_buffer_first;
+                                end else begin
+                                    next_phase       = PH_DUMMY;
+                                    next_phase_index = 4'd0;
+                                    next_dummy_index = 8'd0;
+                                    next_rx_accum    = 8'd0;
+                                end
+                            end else begin
+                                next_phase       = PH_ADDRESS;
+                                next_phase_index = 4'd0;
+                                next_tx_shift    = address_shift_q[31:24];
+                            end
                         end
                         PH_ADDRESS: begin
-                            if (phase_index_q == 4'd3) begin
+                            if (phase_index_q ==
+                                ({1'b0, active_address_bytes_q} - 4'd1)) begin
                                 if (active_dummy_cycles == 8'd0) begin
                                     next_phase       = PH_DATA;
                                     next_phase_index = 4'd0;
@@ -585,6 +644,8 @@ module m3_qspi #(
             active_command_q       <= 32'b0;
             active_address_q       <= 32'b0;
             active_length_q        <= 5'b0;
+            active_address_bytes_q <= 3'd4;
+            active_flash_lane_order_q <= 1'b0;
             active_spi_4wire_q     <= 1'b0;
             flash_erase_req        <= 1'b0;
             flash_erase_command    <= 3'b0;
@@ -593,6 +654,7 @@ module m3_qspi #(
             flash_quad_enable_req  <= 1'b0;
             flash_wren_req         <= 1'b0;
             flash_reset_req        <= 1'b0;
+            flash_xip_mode         <= 1'b1;
         end else begin
             launch_event_q        <= 1'b0;
             command_error_event_q <= 1'b0;
@@ -606,7 +668,7 @@ module m3_qspi #(
                 case (register_offset)
                     REG_CONTROL:
                         control_q <= control_merged &
-                                     32'h0103_0001;
+                                     32'h0303_0001;
 
                     REG_CLOCK_DIV:
                         clock_div_q <= clock_div_merged;
@@ -618,6 +680,10 @@ module m3_qspi #(
                                 active_command_q <= command_next;
                                 active_address_q <= address_q;
                                 active_length_q  <= length_q[4:0];
+                                active_address_bytes_q <=
+                                    decoded_address_bytes;
+                                active_flash_lane_order_q <=
+                                    control_q[25];
                                 active_spi_4wire_q <= control_q[24];
                                 launch_event_q   <= 1'b1;
                             end else begin
@@ -652,6 +718,11 @@ module m3_qspi #(
                                 end
                             endcase
                         end
+                    end
+
+                    REG_XIP_MODE: begin
+                        if (reg_wstrb[0])
+                            flash_xip_mode <= reg_wdata[0];
                     end
 
                     default: begin
@@ -759,8 +830,9 @@ module m3_qspi #(
                 end
 
                 ST_LOAD: begin
-                    tx_buffer_q[copy_index_q] <=
-                        tx_fifo_q[tx_read_ptr_q];
+                    if (!active_read_data)
+                        tx_buffer_q[copy_index_q] <=
+                            tx_fifo_q[tx_read_ptr_q];
                     if (copy_index_q ==
                         (active_length_q[3:0] - 4'd1)) begin
                         copy_index_q <= 4'b0;
@@ -778,7 +850,7 @@ module m3_qspi #(
                     bit_cycle_q     <= 3'd0;
                     dummy_index_q   <= 8'd0;
                     tx_shift_q      <= active_command_q[15:8];
-                    address_shift_q <= active_address_q;
+                    address_shift_q <= active_first_address_shift;
                     rx_accum_q      <= 8'd0;
                     last_sample_q   <= 1'b0;
                     half_count_q    <= 32'b0;

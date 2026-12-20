@@ -1,13 +1,15 @@
 `timescale 1ns/1ps
 
-// Dedicated 6Bh 16-byte line reader. This intentionally mirrors the small
-// standalone transport test rather than sharing the management-command FSM.
+// Dedicated runtime-selectable 16-byte XIP line reader. dual_mode=1 issues
+// stateless 3Bh Fast Read Dual Output (IO1/IO0, four clocks per byte);
+// dual_mode=0 issues 03h Read Data (IO1, eight clocks per byte).
 module m3_w25q64_line_reader #(
     parameter integer CLOCK_DIV = 7
 ) (
     input  wire        clk,
     input  wire        reset_n,
     input  wire        start,
+    input  wire        dual_mode,
     input  wire [23:0] address,
     output wire        spi_sclk,
     output wire        spi_cs_n,
@@ -35,18 +37,25 @@ module m3_w25q64_line_reader #(
     reg [31:0]  half_count_q;
     reg         sclk_q;
     reg         cs_n_q;
+    reg         dual_mode_q;
 
     wire half_boundary =
         (half_count_q + 32'd1) >= CLOCK_DIV;
-    wire quad_data = (byte_index_q >= 9'd5);
     wire in_header = (byte_index_q < 9'd4);
+    wire data_phase =
+        dual_mode_q ? (byte_index_q >= 9'd5) :
+                      (byte_index_q >= 9'd4);
+    wire dual_data = dual_mode_q && data_phase;
+    wire single_data = !dual_mode_q && data_phase;
     wire turnaround = !in_header;
     wire tx_bit = tx_byte_q[7 - bit_index_q[2:0]];
     wire [3:0] io_out =
         in_header ? {2'b11, 1'b0, tx_bit} :
                     {1'b1, 1'b1, 1'b0, 1'b0};
+    // 03h/3Bh only use IO0/IO1 for data. Keep /WP and /HOLD deasserted for
+    // the complete frame instead of relying on board pull-ups at turnaround.
     wire [3:0] io_oe =
-        turnaround ? 4'b0000 :
+        turnaround ? 4'b1100 :
                      {2'b11, 1'b0, 1'b1};
 
     assign spi_sclk   = sclk_q;
@@ -57,9 +66,10 @@ module m3_w25q64_line_reader #(
     function [7:0] header_byte;
         input [8:0]  index;
         input [23:0] addr;
+        input        use_dual;
         begin
             case (index)
-                9'd0: header_byte = 8'h6B;
+                9'd0: header_byte = use_dual ? 8'h3B : 8'h03;
                 9'd1: header_byte = addr[23:16];
                 9'd2: header_byte = addr[15:8];
                 9'd3: header_byte = addr[7:0];
@@ -82,6 +92,7 @@ module m3_w25q64_line_reader #(
             busy         <= 1'b0;
             done         <= 1'b0;
             line_data    <= 128'b0;
+            dual_mode_q  <= 1'b1;
         end else begin
             done <= 1'b0;
             case (state_q)
@@ -92,9 +103,10 @@ module m3_w25q64_line_reader #(
                     busy         <= 1'b0;
                     if (start) begin
                         address_q    <= address;
+                        dual_mode_q  <= dual_mode;
                         byte_index_q <= 9'd0;
                         bit_index_q  <= 3'd0;
-                        tx_byte_q    <= 8'h6B;
+                        tx_byte_q    <= dual_mode ? 8'h3B : 8'h03;
                         rx_accum_q   <= 8'h00;
                         line_data    <= 128'b0;
                         busy         <= 1'b1;
@@ -118,11 +130,14 @@ module m3_w25q64_line_reader #(
                     if (half_boundary) begin
                         half_count_q <= 32'd0;
                         sclk_q <= 1'b1;
-                        if (quad_data) begin
+                        if (dual_data) begin
                             rx_accum_q <= {
-                                rx_accum_q[3:0],
-                                spi_io_in[3], spi_io_in[2],
+                                rx_accum_q[5:0],
                                 spi_io_in[1], spi_io_in[0]
+                            };
+                        end else if (single_data) begin
+                            rx_accum_q <= {
+                                rx_accum_q[6:0], spi_io_in[1]
                             };
                         end
                         state_q <= F_HIGH;
@@ -135,8 +150,8 @@ module m3_w25q64_line_reader #(
                     if (half_boundary) begin
                         half_count_q <= 32'd0;
                         sclk_q <= 1'b0;
-                        if ((quad_data && (bit_index_q == 3'd1)) ||
-                            (!quad_data && (bit_index_q == 3'd7))) begin
+                        if ((dual_data && (bit_index_q == 3'd3)) ||
+                            (!dual_data && (bit_index_q == 3'd7))) begin
                             bit_index_q <= 3'd0;
                             state_q <= F_BYTE;
                         end else begin
@@ -149,13 +164,18 @@ module m3_w25q64_line_reader #(
                 end
 
                 F_BYTE: begin
-                    if (quad_data)
+                    // F_BYTE consumes one system clock of the low half-period.
+                    // Carry that count into F_LOW so SCLK has no stretched gap
+                    // between bytes of the dual-output burst.
+                    half_count_q <= 32'd1;
+                    if (data_phase)
                         line_data <= {rx_accum_q, line_data[127:8]};
                     byte_index_q <= byte_index_q + 9'd1;
                     tx_byte_q <= header_byte(
-                        byte_index_q + 9'd1, address_q
+                        byte_index_q + 9'd1, address_q, dual_mode_q
                     );
-                    if (byte_index_q == 9'd20) begin
+                    if (byte_index_q ==
+                        (dual_mode_q ? 9'd20 : 9'd19)) begin
                         state_q <= F_HOLD;
                     end else begin
                         state_q <= F_LOW;
@@ -200,8 +220,8 @@ endmodule
 // supplied by m3_qspi's control registers.
 //
 // Flash management uses standard SPI mode 0. Programming is deliberately
-// performed with the single-lane 02h command; quad mode is used only for XIP
-// reads after QE has been verified.
+// performed with the single-lane 02h command. XIP line fills are handed to
+// m3_w25q64_line_reader, which selects 03h or 3Bh at runtime.
 module m3_w25q64_ahb #(
     parameter [31:0] XIP_BASE = 32'h0001_0000,
     parameter [31:0] XIP_SIZE = 32'h0080_0000,
@@ -244,6 +264,7 @@ module m3_w25q64_ahb #(
     input  wire [3:0]  spi_io_in,
 
     // Control-plane requests from m3_qspi.
+    input  wire        indirect_busy,
     input  wire        erase_req,
     input  wire [2:0]  erase_command,
     input  wire [23:0] erase_address,
@@ -264,7 +285,9 @@ module m3_w25q64_ahb #(
 
     // Reported to the SoC so cached flash lines can be invalidated.
     output reg         flash_changed,
-    output wire        bus_owned
+    output wire        bus_owned,
+    input  wire        cache_invalidate,
+    input  wire        xip_dual_mode
 );
     localparam [31:0] XIP_END = XIP_BASE + XIP_SIZE;
 
@@ -305,6 +328,7 @@ module m3_w25q64_ahb #(
     localparam [3:0] ST_PROGRAM_LOAD = 4'd9;
     localparam [3:0] ST_FRAME_SETUP = 4'd10;
     localparam [3:0] ST_DESELECT_DELAY = 4'd11;
+    localparam [3:0] ST_LINE_WAIT = 4'd12;
 
     localparam [2:0] ERASE_SECTOR_4K = 3'd1;
     localparam [2:0] ERASE_BLOCK_32K = 3'd2;
@@ -344,6 +368,7 @@ module m3_w25q64_ahb #(
     reg [3:0]  action_q;
     reg [1:0]  subop_q;
     reg [23:0] active_addr_q;
+    reg        line_reader_start_q;
     reg [31:0] active_wdata_q;
     reg [3:0]  active_wstrb_q;
     reg [2:0]  erase_command_q;
@@ -403,6 +428,39 @@ module m3_w25q64_ahb #(
     wire [31:0] translated_d_addr = d_req_addr_q - XIP_BASE;
     wire [63:0] incoming_program_mask =
         64'd1 << d_req_addr_q[7:2];
+    wire [23:0] line_reader_address =
+        (i_req_q && !i_done_q) ?
+            {translated_i_addr[23:4], 4'b0000} :
+            {translated_d_addr[23:4], 4'b0000};
+    wire        line_reader_sclk;
+    wire        line_reader_cs_n;
+    wire [3:0]  line_reader_io_out;
+    wire [3:0]  line_reader_io_oe;
+    wire        line_reader_done;
+    wire [127:0] line_reader_data;
+
+    m3_w25q64_line_reader #(
+        .CLOCK_DIV(CLOCK_DIV)
+    ) xip_line_reader (
+        .clk(clk),
+        .reset_n(reset_n),
+        .start(line_reader_start_q),
+        .dual_mode(xip_dual_mode),
+        // active_addr_q is latched in ST_IDLE on the same clock that
+        // schedules line_reader_start_q. Use the latched address here:
+        // line_reader_address is combinational and could switch to a newly
+        // arriving higher-priority instruction request during the start
+        // cycle, causing a pending data read to receive an instruction line.
+        .address(active_addr_q),
+        .spi_sclk(line_reader_sclk),
+        .spi_cs_n(line_reader_cs_n),
+        .spi_io_out(line_reader_io_out),
+        .spi_io_oe(line_reader_io_oe),
+        .spi_io_in(spi_io_in),
+        .busy(),
+        .done(line_reader_done),
+        .line_data(line_reader_data)
+    );
 
     function [23:0] flash_address;
         input [31:0] address;
@@ -620,14 +678,20 @@ module m3_w25q64_ahb #(
         .read_data(buffer_read_data)
     );
 
-    assign spi_sclk = sclk_q;
-    assign spi_cs_n = cs_n_q;
-    assign spi_io_out = management_frame ?
-                        {2'b11, 1'b0, tx_shift_q[7]} :
-                        {3'b000, tx_shift_q[7]};
-    assign spi_io_oe = management_frame ?
-                       {2'b11, 1'b0, io_oe_q} :
-                       {3'b000, io_oe_q};
+    assign spi_sclk =
+        (state_q == ST_LINE_WAIT) ? line_reader_sclk : sclk_q;
+    assign spi_cs_n =
+        (state_q == ST_LINE_WAIT) ? line_reader_cs_n : cs_n_q;
+    assign spi_io_out = (state_q == ST_LINE_WAIT) ?
+        line_reader_io_out :
+        (management_frame ?
+            {2'b11, 1'b0, tx_shift_q[7]} :
+            {3'b000, tx_shift_q[7]});
+    assign spi_io_oe = (state_q == ST_LINE_WAIT) ?
+        line_reader_io_oe :
+        (management_frame ?
+            {2'b11, 1'b0, io_oe_q} :
+            {3'b000, io_oe_q});
 
     assign i_s_ahb_hreadyout =
         (i_state_q == PORT_IDLE) || (i_state_q == PORT_RESP);
@@ -651,7 +715,12 @@ module m3_w25q64_ahb #(
     assign debug_program_address = debug_program_address_q;
     assign debug_program_wstrb = debug_program_wstrb_q;
     assign debug_program_wire_data = debug_program_wire_data_q;
-    assign bus_owned = active_q || i_req_q || d_req_q;
+    // m3_qspi refuses to launch while this engine owns the pins. The inverse
+    // interlock is equally important: a CPU cache miss during an indirect
+    // QSPI command may only become pending; it must not take the pins until
+    // that command completes.
+    assign bus_owned =
+        (active_q || i_req_q || d_req_q) && !indirect_busy;
 
     wire i_address_ok =
         (i_req_addr_q >= XIP_BASE) && (i_req_addr_q < XIP_END);
@@ -794,9 +863,9 @@ module m3_w25q64_ahb #(
         end
     end
 
-    // The transaction engine serializes all flash traffic onto the shared
-    // single-lane bus. A 16-byte read is issued even for a one-word request so
-    // an I-cache line fill's following SEQ beats are served from the buffer.
+    // The management transaction engine serializes ID, status, program, and
+    // erase commands. XIP reads are handled independently by xip_line_reader
+    // above and return complete 16-byte lines through ST_LINE_WAIT.
     always @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             active_q          <= 1'b0;
@@ -804,6 +873,7 @@ module m3_w25q64_ahb #(
             action_q          <= ACT_STATUS;
             subop_q           <= SUB_MAIN;
             active_addr_q     <= 24'b0;
+            line_reader_start_q <= 1'b0;
             active_wdata_q    <= 32'b0;
             active_wstrb_q    <= 4'b0;
             erase_command_q   <= 3'b0;
@@ -849,6 +919,7 @@ module m3_w25q64_ahb #(
             flash_changed <= 1'b0;
             i_ack_q <= 1'b0;
             d_ack_q <= 1'b0;
+            line_reader_start_q <= 1'b0;
 
             if (!i_req_q)
                 i_done_q <= 1'b0;
@@ -868,8 +939,12 @@ module m3_w25q64_ahb #(
                     io_oe_q     <= 1'b0;
                     half_count_q <= 32'd0;
 
+                    // Cache hits are read accelerations only. A data-port
+                    // write to a cached line is a flash-program operation and
+                    // must never be acknowledged as a line hit.
                     if ((i_req_q && !i_done_q && i_line_hit) ||
-                        (d_req_q && !d_done_q && d_line_hit)) begin
+                        (d_req_q && !d_done_q && !d_req_write_q &&
+                         d_line_hit)) begin
                         if (i_req_q && !i_done_q && i_line_hit) begin
                             i_ack_q <= 1'b1;
                             i_done_q <= 1'b1;
@@ -877,6 +952,15 @@ module m3_w25q64_ahb #(
                             d_ack_q <= 1'b1;
                             d_done_q <= 1'b1;
                         end
+                    end else if (!indirect_busy) begin
+                    if (((i_req_q && !i_done_q) ||
+                         (d_req_q && !d_done_q && !d_req_write_q))) begin
+                        active_q        <= 1'b1;
+                        active_port_q   <= (i_req_q && !i_done_q) ?
+                                           PORT_I : PORT_D;
+                        active_addr_q   <= line_reader_address;
+                        line_reader_start_q <= 1'b1;
+                        state_q         <= ST_LINE_WAIT;
                     end else if (erase_req) begin
                         program_valid_q <= 64'b0;
                         active_q        <= 1'b1;
@@ -1004,6 +1088,32 @@ module m3_w25q64_ahb #(
                         tx_shift_q    <= 8'h03;
                         byte_index_q <= 6'd0;
                         state_q      <= ST_ASSERT_CS;
+                    end
+                    end
+                end
+
+                ST_LINE_WAIT: begin
+                    cs_n_q       <= 1'b1;
+                    sclk_q       <= 1'b0;
+                    io_oe_q      <= 1'b0;
+                    half_count_q <= 32'd0;
+
+                    if (line_reader_done) begin
+                        active_q <= 1'b0;
+                        state_q  <= ST_IDLE;
+                        if (active_port_q == PORT_I) begin
+                            i_line_tag_q   <= active_addr_q[23:4];
+                            i_line_data_q  <= line_reader_data;
+                            i_line_valid_q <= 1'b1;
+                            i_ack_q        <= 1'b1;
+                            i_done_q       <= 1'b1;
+                        end else begin
+                            d_line_tag_q   <= active_addr_q[23:4];
+                            d_line_data_q  <= line_reader_data;
+                            d_line_valid_q <= 1'b1;
+                            d_ack_q        <= 1'b1;
+                            d_done_q       <= 1'b1;
+                        end
                     end
                 end
 
@@ -1403,6 +1513,11 @@ module m3_w25q64_ahb #(
                     state_q <= ST_IDLE;
                 end
             endcase
+
+            if (cache_invalidate) begin
+                i_line_valid_q <= 1'b0;
+                d_line_valid_q <= 1'b0;
+            end
         end
     end
 endmodule

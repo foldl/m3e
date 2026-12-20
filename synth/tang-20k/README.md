@@ -1,9 +1,10 @@
 # Tang-20K FPGA Bring-up
 
 This Gowin project targets `GW2A-LV18PG256C8/I7` with a resource-reduced
-`cortex_m3_soc` profile. The CPU, NVIC, SysTick, AHB-Lite/APB fabric, UART,
+`cortex_m3_soc_ahb` profile. The CPU, NVIC, SysTick, AHB-Lite/APB fabric, UART,
 AHB QSPI/SPI, AHB GPIO, CoreDebug, and SWD transport remain enabled. The MPU
-and instruction/data caches are compiled out to fit the 20K device.
+and instruction/data caches are compiled out to fit the 20K device. The
+integration exposes only AHB-Lite memory masters, not the optional AXI profile.
 
 ## Memory and firmware
 
@@ -126,11 +127,10 @@ and reports an Fmax of 16.176 MHz.
 The reduced feature set is selected in `src/m3e_top.v`:
 
 ```systemverilog
-cortex_m3_soc #(
+cortex_m3_soc_ahb #(
     .ENABLE_MPU(1'b0),
     .ENABLE_DEBUG(1'b1),
-    .ENABLE_CACHES(1'b0),
-    .USE_AHB(1'b1)
+    .ENABLE_CACHES(1'b0)
 ) soc (...);
 ```
 

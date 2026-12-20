@@ -7,6 +7,16 @@ two-way set-associative caches with 16-byte lines and true LRU replacement.
 `INDEX_BITS` sets the number of sets; the default 16-set configuration has 32
 lines, 128 words, and 512 bytes of data storage per cache.
 
+The Zynq bootloader reads boot RAM word `0x00000FF8` and applies it to
+`CCR.IC` before entering the application (`1` enables I-cache, `0` bypasses
+it). The boot RAM initializer fills this word with `1`. While running, DAP can
+update it with `tools/dap_set_icache.py enabled|disabled` followed by a reset.
+When bypassed, each request uses a direct single-beat AHB transfer instead of
+allocating a 16-byte cache line. The W25Q64 engine's single 16-byte line
+buffer can still serve repeated words within one line, but transitions to
+another line pay the full XIP fill; the measured cache-on/off comparison is in
+[`PI50_PERFORMANCE.md`](PI50_PERFORMANCE.md).
+
 The instruction cache is read-only and allocates cacheable lines on a miss.
 The data cache supports write-back write-allocate and write-through operation.
 Non-cacheable accesses and accesses performed while the cache is disabled
@@ -157,6 +167,25 @@ does not expose old instruction bytes as if the clean had succeeded.
 APB writes are explicitly excluded from this sequence: a peripheral write does
 not clean a data line or invalidate an instruction line. Traffic on the
 separate debug APB router is likewise outside CPU cache coherence.
+
+### Processor reset
+
+The board-level `reset_n` clears both architectural caches. Debug resets are
+separate: `AIRCR.SYSRESETREQ` and `AIRCR.VECTRESET` start a processor reset
+without asserting the board reset. The core exports that one-cycle reset
+pulse, and the SoC applies it to the cache reset inputs so every valid line is
+discarded before the first vector fetch. This is required for a DAP-updated
+boot RAM image: debug writes bypass CPU cache coherence, and stale cached
+instructions must not survive the following core reset.
+
+### Flash-only instruction caching
+
+`CACHE_FLASH_ONLY=1` adds an address gate ahead of the instruction cache. Only
+the configured flash execute-in-place window remains cacheable; boot RAM and
+system RAM are fetched directly on the AHB-Lite instruction path. This is the
+Zynq-7020 configuration. It keeps the useful W25Q64 XIP cache while making the
+small RAM regions immediately coherent with DAP writes. The data cache is
+compiled out in that configuration.
 
 ### Maintenance handshake
 

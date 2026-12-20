@@ -19,6 +19,9 @@ There are two integration levels:
   AXI4 INCR masters, external AXI/APB fallback ports, internal UART/QSPI/GPIO
   peripherals, CoreDebug plus a legacy debug APB slave, and the physical
   SWJ-DP/MEM-AP.
+- `rtl/cortex_m3_soc_ahb.v` is the AHB-only facade used by the Tang-20K and
+  Zynq-7020 board integrations. It exposes AHB-Lite instead of AXI ports while
+  reusing the common SoC implementation.
 
 Exact cycle timing, branch prediction, commercial ETM/ITM/TPIU packet
 encoding, floating point, and the full ARMv7-M debug architecture are not
@@ -172,6 +175,10 @@ Each AXI4 master has one 1-bit ID input/output and one outstanding command.
 `AxSIZE` is fixed to four bytes, `AxBURST` is `INCR`, `AxLEN` encodes one to
 four beats, and IDs are fixed to zero. A write completes on B; a read consumes
 all requested R beats and requires `RLAST` on the final beat.
+
+The AXI port table describes the optional dual-profile `cortex_m3_soc`
+integration. Board designs use `cortex_m3_soc_ahb`, which exposes independent
+instruction and data AHB-Lite masters and no AXI signals.
 
 Internal peripheral windows are:
 

@@ -433,6 +433,13 @@ Hardware discovery now passes with the J-Link:
 - pyOCD 0.36 identifies Cortex-M3 r0p1, halts and resumes it, reads CPUID
   `0x410FC231`, and reads RAM at `0x20000000`.
 
+The generic pyOCD `cortex_m` target scans until it has seen three invalid APs,
+so it probes AP1-AP3 and logs `Error probing AP#...: Memory transfer fault`
+for each before stopping. Those APs are deliberately unimplemented and return
+FAULT; the messages do not indicate a failed AP0 access. Project tools register
+`m3e_cortex_m` with `dp.valid_aps = (0,)` before discovery so only the real
+AHB-AP is probed.
+
 After the posted-read pipeline fix, the repaired Raspberry Pi Debugprobe
 (CMSIS-DAP v2) also passes full discovery at 100 kHz:
 DPIDR `0x2BA01477`, AP0 IDR `0x24770011`, ROM table `0xE00FF000`, SCS, DWT,
@@ -450,7 +457,10 @@ Both software reset forms now restart a DAP-loaded RAM image:
 
 The reset pulses are self-clearing. Processor execution re-enters the normal
 `BOOT_SP`/`BOOT_PC` sequence from the current `VTOR`, reloading MSP from offset
-0 and PC from offset 4. On hardware, both pyOCD `reset halt` and
+0 and PC from offset 4. Both reset forms also clear the instruction cache,
+optional data cache, and W25Q64 XIP line cache without clearing RAM; a
+DAP-replaced boot RAM image therefore executes its new instructions starting
+at the reset vector. On hardware, both pyOCD `reset halt` and
 `reset halt sw_core` stopped at PC `0x00000080` with MSP `0x20008000`, then
 successfully ran the RAM-loaded test program. A relocated vector table at
 `0x20001000` was also verified: `VECTRESET` preserved `VTOR=0x20001000`, while

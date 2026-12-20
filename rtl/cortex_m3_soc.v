@@ -16,7 +16,11 @@ module cortex_m3_soc #(
     parameter ENABLE_DCACHE = ENABLE_CACHES,
     parameter USE_AHB = 0,
     parameter ENABLE_QSPI_FLASH = 0,
-    parameter integer FLASH_CLOCK_DIV = 2
+    parameter integer FLASH_CLOCK_DIV = 2,
+    // Restrict instruction caching to the flash XIP window. Boot RAM and
+    // ordinary system RAM remain directly executable but bypass I-cache, so
+    // debugger writes there are immediately visible without invalidation.
+    parameter CACHE_FLASH_ONLY = 0
 ) (
     input  wire        clk,
     input  wire        reset_n,
@@ -215,6 +219,8 @@ module cortex_m3_soc #(
 
     wire        core_icache_enable;
     wire        core_dcache_enable;
+    wire        core_processor_reset;
+    wire        core_instr_cacheable;
     wire        core_reg_ready;
     wire [31:0] core_reg_read_data;
     wire        core_retired;
@@ -572,6 +578,7 @@ module cortex_m3_soc #(
     wire [31:0] flash_debug_program_wire_data;
     wire        flash_changed;
     wire        flash_bus_owned;
+    wire        flash_xip_dual_mode;
     wire        indirect_qspi_busy;
 
     wire        indirect_qspi_sclk;
@@ -658,8 +665,15 @@ module cortex_m3_soc #(
             (data_cache_ready && !data_cache_error) :
             (direct_data_ready && !direct_data_error)) &&
         !data_request_is_peripheral;
+    wire data_write_targets_flash =
+        (core_data_addr >= FLASH_BASE) && (core_data_addr < FLASH_END);
+    wire data_write_needs_coherence =
+        ENABLE_CACHES && data_write_completed &&
+        ((ENABLE_DCACHE && data_cacheable && data_bufferable) ||
+         !CACHE_FLASH_ONLY || data_write_targets_flash);
     wire coherence_gate =
-        ENABLE_CACHES && (coherence_active_q || data_write_completed);
+        ENABLE_CACHES &&
+        (coherence_active_q || data_write_needs_coherence);
 
     wire instr_cpu_req =
         ENABLE_CACHES && core_instr_req && !coherence_gate;
@@ -1059,7 +1073,7 @@ module cortex_m3_soc #(
 
             case (coherence_state_q)
                 COHERENCE_IDLE: begin
-                    if (data_write_completed) begin
+                    if (data_write_needs_coherence) begin
                         coherence_active_q <= 1'b1;
                         coherence_addr_q   <= core_data_addr;
                         instr_maint_all_q  <= 1'b0;
@@ -1178,13 +1192,29 @@ module cortex_m3_soc #(
         .trace_address(trace_address),
         .trace_data(trace_data),
         .trace_exception(trace_exception),
-        .instr_cacheable(instr_cacheable),
+        .instr_cacheable(core_instr_cacheable),
         .data_cacheable(data_cacheable),
         .data_bufferable(data_bufferable),
         .data_shareable(data_shareable),
         .icache_enable(core_icache_enable),
-        .dcache_enable(core_dcache_enable)
+        .dcache_enable(core_dcache_enable),
+        .processor_reset(core_processor_reset)
     );
+
+    generate
+        if (CACHE_FLASH_ONLY != 0) begin : g_flash_only_cacheability
+            m3_flash_cacheability_gate #(
+                .FLASH_BASE(FLASH_BASE),
+                .FLASH_END(FLASH_END)
+            ) cacheability_gate (
+                .requested(core_instr_cacheable),
+                .address(core_instr_addr),
+                .cacheable(instr_cacheable)
+            );
+        end else begin : g_default_cacheability
+            assign instr_cacheable = core_instr_cacheable;
+        end
+    endgenerate
 
     generate
         if (ENABLE_DEBUG) begin : g_debug
@@ -1337,7 +1367,10 @@ module cortex_m3_soc #(
         if (ENABLE_CACHES) begin : g_instruction_cache
             m3_instruction_cache instruction_cache (
                 .clk(clk),
-                .reset_n(reset_n),
+                // A debugger starts a processor reset without asserting the
+                // board-level reset. Clear cached instructions so a DAP-
+                // updated boot RAM image is fetched before its first branch.
+                .reset_n(reset_n && !core_processor_reset),
                 .cache_enable(core_icache_enable),
                 .maint_req(instr_maint_req_q),
                 .maint_op(M3_MAINT_INVALIDATE),
@@ -1517,7 +1550,7 @@ module cortex_m3_soc #(
         if (ENABLE_DCACHE) begin : g_data_cache
             m3_data_cache data_cache (
                 .clk(clk),
-                .reset_n(reset_n),
+                .reset_n(reset_n && !core_processor_reset),
                 .cache_enable(core_dcache_enable),
                 .write_policy(data_write_policy),
                 .maint_req(data_maint_req_q),
@@ -1813,6 +1846,7 @@ module cortex_m3_soc #(
         .flash_quad_enable_req(flash_quad_enable_req),
         .flash_wren_req(flash_wren_req),
         .flash_reset_req(flash_reset_req),
+        .flash_xip_mode(flash_xip_dual_mode),
         .flash_error_clear(flash_error_clear),
         .indirect_busy(indirect_qspi_busy)
     );
@@ -1857,6 +1891,7 @@ module cortex_m3_soc #(
                 .spi_io_oe(flash_qspi_io_oe),
                 .spi_io_in(qspi_io_in),
 
+                .indirect_busy(indirect_qspi_busy),
                 .erase_req(flash_erase_req),
                 .erase_command(flash_erase_command),
                 .erase_address(flash_erase_address),
@@ -1875,7 +1910,9 @@ module cortex_m3_soc #(
                 .debug_program_wstrb(flash_debug_program_wstrb),
                 .debug_program_wire_data(flash_debug_program_wire_data),
                 .flash_changed(flash_changed),
-                .bus_owned(flash_bus_owned)
+                .bus_owned(flash_bus_owned),
+                .cache_invalidate(core_processor_reset),
+                .xip_dual_mode(flash_xip_dual_mode)
             );
 
             assign qspi_sclk    = flash_bus_owned ?

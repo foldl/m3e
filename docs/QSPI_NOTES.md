@@ -8,9 +8,9 @@ SPI controller for the M3E-4 QSPI window at
 a 16-byte TX FIFO, a 16-byte RX FIFO, and an indirect command engine.
 
 The engine accepts one transaction at a time. Before asserting `spi_cs_n`, it
-validates the command and copies the requested number of bytes from the TX FIFO
-into a private 16-byte transaction buffer. A malformed command therefore
-produces no partial external transfer.
+validates the command. For transmit phases it also copies the requested number
+of bytes from the TX FIFO into a private 16-byte transaction buffer. A
+malformed command therefore produces no partial external transfer.
 
 ## Ports
 
@@ -49,6 +49,7 @@ configuration and data-register writes.
 | `0x01C` | `RX_DATA` | R | Read pops the RX FIFO |
 | `0x020` | `IRQ_ENABLE` | R/W | DONE and COMMAND_ERROR interrupt enables |
 | `0x024` | `IRQ_STATUS` | R/W1C | Sticky interrupt-event status |
+| `0x040` | `XIP_MODE` | R/W | Bit 0 selects 03h single (0) or 3Bh dual (1); resets to dual |
 
 An unaligned or unmapped address returns `reg_error`, which becomes AXI
 `SLVERR`. The shared AXI adapter rejects unaligned accesses before issuing a
@@ -61,11 +62,18 @@ An unaligned or unmapped address returns `reg_error`, which becomes AXI
 | `0` | `ENABLE` | Permit a COMMAND transaction to launch |
 | `17:16` | `SPI_MODE` | Mode 0 through 3 used for idle SCLK and reported in STATUS |
 | `24` | `SPI_4WIRE` | Standard SPI mode: IO0 is MOSI and IO1 is MISO |
+| `25` | `FLASH_ORDER` | W25Q multi-lane order: IO3/IO1 carry the most-significant bit |
 | others | Reserved | Read as zero |
 
 CONTROL resets to zero. The active transaction uses the SPI mode supplied in
 COMMAND; CONTROL mode defines the idle SCLK polarity between transactions and
 the value reported by STATUS.
+
+`XIP_MODE[0]` controls only the dedicated W25Q64 XIP line reader. The value is
+latched at the start of each 16-byte line fill, so changing it while running
+requires invalidating the instruction cache before the next fetch. Boot RAM
+word `0x00000FFC` stores the desired mode (`0` single, `1` dual); the default
+bootloader applies it to QSPI `XIP_MODE` before enabling the instruction cache.
 
 ### STATUS
 
@@ -82,6 +90,7 @@ the value reported by STATUS.
 | `15:12` | `RX_COUNT` | Low four bits of the five-bit RX occupancy |
 | `23:16` | `SPI_MODE` | Mirrors CONTROL bits 23:16 |
 | `24` | `SPI_4WIRE` | Mirrors CONTROL bit 24 |
+| `25` | `FLASH_ORDER` | Mirrors CONTROL bit 25 |
 
 The count fields are four bits wide, so a full 16-entry FIFO reports count zero
 in the field while its corresponding FULL bit is one. It also reports
@@ -116,7 +125,8 @@ address bytes, the requested dummy SCLK cycles, then the data phase.
 |---|---|---|
 | `0` | `START` | One triggers, then reads as zero |
 | `1` | `READ_DATA` | Zero transmits buffered TX data; one captures RX data |
-| `7:2` | Reserved | Zero |
+| `4:2` | `ADDR_BYTES` | Encoded address length: 0=4, 1=3, 2=2, 3=1, 4=0 bytes |
+| `7:5` | Reserved | Zero |
 | `15:8` | `OPCODE` | Command byte, MSB first |
 | `17:16` | `CMD_LANES` | 0=1 lane, 1=2 lanes, 2=4 lanes, 3=illegal |
 | `19:18` | `ADDR_LANES` | 0=1 lane, 1=2 lanes, 2=4 lanes, 3=illegal |
@@ -133,16 +143,36 @@ ADDRESS = 0x89ABCDEF
 LENGTH  = 0x00000004
 ```
 
+`ADDR_BYTES` is explicitly captured with the rest of the command. A value of
+zero preserves the original four-byte address behavior. A W25Q64 `6Bh` Fast
+Read Quad Output with an eight-cycle dummy phase is:
+
+```text
+COMMAND = 0x08206B07
+ADDRESS = 0x00010000   # low 24 bits become A23-A0
+LENGTH  = 0x00000010
+```
+
+With `CONTROL.FLASH_ORDER=1`, dual and quad phases use the W25Q64 wire order:
+IO3 is the most-significant bit of a quad group and IO1 is the
+most-significant bit of a dual group. The default generic-controller order
+keeps IO0 as the most-significant lane. Command, address, and write-data lane
+outputs follow the same selection.
+
 A transaction is rejected with COMMAND_ERROR when:
 
 - CONTROL.ENABLE is zero or another transaction is active;
 - LENGTH is outside 1 through 16;
 - any command/address/data lane field is the illegal code 3;
-- the TX FIFO contains fewer than LENGTH bytes;
+- a write transaction has fewer than LENGTH bytes in the TX FIFO;
 - a read transaction does not have LENGTH free RX FIFO entries.
 
 No opcode value is reserved or interpreted. Address bytes and data bytes are
 always transferred most-significant byte first.
+
+Read transactions do not consume TX FIFO entries and may launch while the TX
+FIFO is empty. A read captures exactly LENGTH bytes into the RX FIFO; the TX
+path remains idle during command, address, dummy, and read-data phases.
 
 ### ADDRESS and LENGTH
 
@@ -214,12 +244,46 @@ tri-state behavioral serial target. It checks:
 
 - reset, mapped-read, empty-read, unmapped, and unaligned behavior;
 - FIFO full/empty levels, full-write rejection, order, and count readback;
+- read-only transfer launch and completion with an empty TX FIFO;
 - single, dual, quad, and mixed-width command/address/data phases;
 - all four SPI modes and divider values 0, 1, 2, and 3;
 - opcode/address MSB-first decode, dummy cycles, CS framing, and lane OE;
 - TX lane output decode and RX lane reconstruction/order;
 - DONE and COMMAND_ERROR sticky status, IRQ enables, and W1C;
 - invalid length and illegal lanes with no CS or SCLK activity.
+
+When an indirect transfer and the W25Q64 XIP engine share board pins, ownership
+is mutually exclusive. The indirect engine refuses to launch while XIP owns
+the pins, and XIP requests remain pending until the indirect command releases
+them.
+
+`m3_w25q64_line_reader` selects stateless `03h` Read Data or `3Bh` Fast Read
+Dual Output from `XIP_MODE[0]`. Both send an SPI-mode opcode and 24-bit address
+on IO0, then 16 bytes: 03h uses eight clocks per byte on IO1, while 3Bh inserts
+eight dummy clocks and uses four clocks per byte on IO0/IO1. During turnaround
+and data phases the reader releases only IO0 and IO1 and keeps IO2 and IO3
+actively driven high. This preserves `/WP` and `/HOLD` deassertion for the
+complete frame. Releasing all four lanes let the W25Q64 pause and tri-state its
+dual output after a variable number of bits even when QE=1.
+`tb_m3_w25q64_ahb` checks IO2/IO3 hold plus runtime switching between 3Bh and
+03h.
+
+The W25Q64 XIP line cache is coherent with its own programming path: a
+data-port write to a cached line is always treated as a flash-program write,
+never as a cache hit, and a completed Page Program or erase invalidates both
+XIP line caches. The board-level reset and Cortex-M processor resets also
+invalidate these line caches.
+
+Instruction and data line fills are arbitrated independently. The selected
+line address is latched into `active_addr_q` when the request launches, and
+that latched value is passed to `m3_w25q64_line_reader`. Using the
+combinational arbitration address directly is unsafe: a data fill selected in
+one cycle could have its address replaced by a newly arriving higher-priority
+instruction fetch during the line-reader start cycle. That corruption is easy
+to miss while the instruction cache is enabled, but appears immediately when
+instructions bypass the cache and both ports request lines concurrently.
+`tb_m3_w25q64_ahb` covers that directed sequence and checks both returned
+lines.
 
 Run the focused test with:
 
@@ -235,8 +299,9 @@ vvp /tmp/tb_m3_qspi.vvp
 
 - One transaction is supported at a time; a COMMAND with START while BUSY is a
   COMMAND_ERROR.
-- Every command always includes the fixed four-byte address phase. Variable
-  address lengths and address-free commands require a future register field.
+- Command, address, and data phases use programmable lane widths and a 0-4
+  byte address phase. Opcodes still always follow the opcode field, and a
+  command phase is always one byte.
 - There is no opcode whitelist, execute-in-place mode, flash program/erase
   state machine, or automatic polling. Software composes operations using
   indirect FIFO transactions.

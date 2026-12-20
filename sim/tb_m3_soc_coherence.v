@@ -347,6 +347,21 @@ module tb_m3_soc_coherence;
                              dut.g_data_cache.data_cache.hit_count);
                     failures = failures + 1;
                 end
+                // Debug resets (AIRCR SYSRESETREQ/VECTRESET) do not assert
+                // the board-level reset. Exercise that one-cycle processor
+                // reset path and require both architectural caches to drop
+                // every valid line before a DAP-updated image can execute.
+                force dut.cpu.scs_processor_reset = 1'b1;
+                #1;
+                if (dut.g_instruction_cache.instruction_cache.valid_q !== 0) begin
+                    $display("FAIL: processor reset retained I-cache lines");
+                    failures = failures + 1;
+                end
+                if (dut.g_data_cache.data_cache.valid_q !== 0) begin
+                    $display("FAIL: processor reset retained D-cache lines");
+                    failures = failures + 1;
+                end
+                release dut.cpu.scs_processor_reset;
                 if (!instr_cacheable || lockup || fault) begin
                     $display("FAIL: SoC status Icacheable=%b lockup=%b fault=%b",
                              instr_cacheable, lockup, fault);

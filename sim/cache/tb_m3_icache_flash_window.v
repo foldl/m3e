@@ -8,6 +8,7 @@ module tb_m3_icache_flash_window;
     reg cpu_req;
     reg [31:0] cpu_addr;
     reg cpu_cacheable;
+    reg cache_enable;
     wire [31:0] cpu_rdata;
     wire cpu_ready;
     wire cpu_error;
@@ -42,7 +43,7 @@ module tb_m3_icache_flash_window;
     m3_instruction_cache cache (
         .clk(clk),
         .reset_n(reset_n),
-        .cache_enable(1'b1),
+        .cache_enable(cache_enable),
         .maint_req(1'b0),
         .maint_op(2'b01),
         .maint_all(1'b0),
@@ -95,8 +96,8 @@ module tb_m3_icache_flash_window;
         .m_ahb_hrdata(ahb_hrdata)
     );
 
-    // Zero-wait-state stand-in for the W25Q64 line-buffer AHB port. The
-    // protocol engine itself is covered by tb_m3_w25q64_ahb.
+    // Wait-state stand-in for the W25Q64 line-buffer AHB port. The protocol
+    // engine itself is covered by tb_m3_w25q64_ahb.
     always @* begin
         case ((ahb_haddr - XIP_BASE) >> 2)
             5'd0: selected_word = 32'h1122_3344;
@@ -106,9 +107,27 @@ module tb_m3_icache_flash_window;
         endcase
     end
 
-    assign ahb_hready = 1'b1;
+    reg        ahb_pending;
+    reg [2:0]  ahb_wait_q;
+    assign ahb_hready = !ahb_pending || (ahb_wait_q == 3'd0);
     assign ahb_hresp = 1'b0;
     assign ahb_hrdata = selected_word;
+
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            ahb_pending <= 1'b0;
+            ahb_wait_q  <= 3'd0;
+        end else if (!ahb_pending) begin
+            if (ahb_hready && ahb_htrans[1]) begin
+                ahb_pending <= 1'b1;
+                ahb_wait_q  <= 3'd3;
+            end
+        end else if (ahb_wait_q == 3'd0) begin
+            ahb_pending <= 1'b0;
+        end else begin
+            ahb_wait_q <= ahb_wait_q - 3'd1;
+        end
+    end
 
     task cpu_read;
         input [31:0] address;
@@ -148,6 +167,7 @@ module tb_m3_icache_flash_window;
         cpu_req = 1'b0;
         cpu_addr = 32'b0;
         cpu_cacheable = 1'b1;
+        cache_enable = 1'b1;
         failures = 0;
 
         repeat (4) @(posedge clk);
@@ -177,8 +197,25 @@ module tb_m3_icache_flash_window;
             failures = failures + 1;
         end
 
+        // CCR.IC=0 selects a direct single-beat fetch. The fetch unit supplies
+        // a halfword address; the bypass path must still return the word that
+        // contains it.
+        cache_enable = 1'b0;
+        cpu_read(XIP_BASE + 32'h2, value);
+        if (value !== 32'h1122_3344) begin
+            $display("INFO: bypass halfword word=%08h", value);
+            $display("FAIL: I-cache bypass data mismatch");
+            failures = failures + 1;
+        end
+        cpu_read(XIP_BASE + 32'h6, value);
+        if (value !== 32'h5566_7788) begin
+            $display("INFO: second bypass word=%08h", value);
+            $display("FAIL: I-cache bypass second-word mismatch");
+            failures = failures + 1;
+        end
+
         if (failures == 0)
-            $display("PASS: flash XIP window behind I-cache");
+            $display("PASS: flash XIP window cached and bypassed");
         else
             $display("FAIL: I-cache flash-window test (%0d failures)",
                      failures);

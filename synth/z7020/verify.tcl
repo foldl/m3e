@@ -30,6 +30,15 @@ proc run_root_test {repo_root simulator_bin output_dir top test_sources} {
     file delete -force $output_dir
     file mkdir $output_dir
     file mkdir [file join $output_dir tests]
+    set bootloader_data \
+        [file join $repo_root synth z7020 src bootloader.mem]
+    if {[file exists $bootloader_data]} {
+        file copy -force $bootloader_data \
+            [file join $output_dir bootloader.mem]
+        file mkdir [file join $output_dir synth z7020 src]
+        file copy -force $bootloader_data \
+            [file join $output_dir synth z7020 src bootloader.mem]
+    }
     foreach hex_file [glob -nocomplain [file join $repo_root tests *.hex]] {
         file copy -force $hex_file [file join $output_dir tests]
     }
@@ -67,10 +76,28 @@ run_cache_test $repo_root $simulator_bin \
     [file join $repo_root rtl cache m3_instruction_cache.v] \
     [file join $repo_root sim cache tb_m3_instruction_cache.v]
 
+run_cache_test $repo_root $simulator_bin \
+    [file join $output_dir flash_cacheability] \
+    tb_m3_flash_cacheability_gate \
+    [file join $repo_root rtl cache m3_flash_cacheability_gate.v] \
+    [file join $repo_root sim cache tb_m3_flash_cacheability_gate.v]
+
 run_root_test $repo_root $simulator_bin \
     [file join $output_dir icache_flash] \
     tb_m3_icache_flash_window \
     [list [file join $repo_root sim cache tb_m3_icache_flash_window.v]]
+
+run_root_test $repo_root $simulator_bin \
+    [file join $output_dir boot_ram] \
+    tb_m3_zynq_boot_ram \
+    [list \
+        [file join $repo_root synth z7020 src m3e_zynq_boot_ram.v] \
+        [file join $repo_root sim tb_m3_zynq_boot_ram.v]]
+
+run_root_test $repo_root $simulator_bin \
+    [file join $output_dir boot_flash] \
+    tb_m3_boot_flash \
+    [list [file join $repo_root sim tb_m3_boot_flash.v]]
 
 run_root_test $repo_root $simulator_bin \
     [file join $output_dir irq] \

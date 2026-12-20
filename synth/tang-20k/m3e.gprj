@@ -7,6 +7,7 @@
     <FileList>
         <File path="../../rtl/cortex_m3_core.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/cortex_m3_soc.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/cortex_m3_soc_ahb.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/core/m3_address_unit.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/core/m3_alu.v" type="file.verilog" enable="1"/>
         <File path="../../rtl/core/m3_bus_controller.v" type="file.verilog" enable="1"/>

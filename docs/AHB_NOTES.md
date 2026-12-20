@@ -2,8 +2,12 @@
 
 ## Selected profile
 
-`synth/tang-20k/src/m3e_top.v` selects `cortex_m3_soc` with `USE_AHB=1`.
-In this profile the instruction and data cache-line burst interfaces feed two
+The Tang-20K and Zynq-7020 tops instantiate `cortex_m3_soc_ahb`. That facade
+selects `USE_AHB=1` inside the optional dual-profile `cortex_m3_soc` and exposes
+no AXI ports. The generic `cortex_m3_soc`, its AXI profile, and the AXI RTL/tests
+remain available as an optional integration.
+
+In the AHB profile the instruction and data cache-line burst interfaces feed two
 independent AHB-Lite masters. The same physical 32 KiB RAM provides independent
 instruction and data AHB slave ports.
 

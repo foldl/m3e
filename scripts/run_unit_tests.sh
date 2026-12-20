@@ -71,6 +71,9 @@ run_test tb_m3_debug_unit \
     sim/debug/tb_m3_debug_unit.v rtl/debug/m3_debug_unit.v
 run_test tb_m3_instruction_cache \
     sim/cache/tb_m3_instruction_cache.v rtl/cache/m3_instruction_cache.v
+run_test tb_m3_flash_cacheability_gate \
+    sim/cache/tb_m3_flash_cacheability_gate.v \
+    rtl/cache/m3_flash_cacheability_gate.v
 run_test tb_m3_icache_flash_window \
     sim/cache/tb_m3_icache_flash_window.v \
     rtl/cache/m3_instruction_cache.v rtl/bus/m3_ahb_lite_burst_master.v

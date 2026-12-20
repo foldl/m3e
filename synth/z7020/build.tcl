@@ -32,6 +32,7 @@ foreach source_dir [list core bus cache debug memory peripherals subsystem] {
     }
 }
 lappend sources [file join $project_dir src m3e_zynq_top.v]
+lappend sources [file join $project_dir src m3e_zynq_boot_ram.v]
 lappend sources [file join $project_dir src m3_axi_ram_storage_xpm.v]
 lappend sources [file join $project_dir src m3_ahb_ram_storage_xpm.v]
 lappend sources [file join $env(XILINX_VIVADO) \

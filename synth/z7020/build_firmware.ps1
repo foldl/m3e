@@ -41,14 +41,11 @@ function ConvertTo-WslPath([string]$Path) {
 $repoWsl = ConvertTo-WslPath $repoRoot
 $cmsisWsl = ConvertTo-WslPath $CmsisDir
 $appWsl = ConvertTo-WslPath $AppDir
-$bootWordImageNative = Join-Path $sourceDir "src\firmware.mem"
-$bootWordImage = $repoWsl + "/synth/z7020/src/firmware.mem"
-$bootWordImageCopy = $repoWsl + "/synth/z7020/src/firmware.hex"
-$firmwareBytesHex = $repoWsl + "/synth/z7020/impl/firmware_bytes.hex"
 $flashImage = $repoWsl + "/synth/z7020/impl/w25q64.bin"
 $simBuildDir = "$repoWsl/build/z7020_sim"
 $flashBuildDir = "$repoWsl/build/z7020_flash"
 $bootBuildDir = "$repoWsl/build/z7020_boot"
+$bootloaderMem = $repoWsl + "/synth/z7020/src/bootloader.mem"
 $sysclkHzMake = "${SysclkHz}UL"
 
 if ($Clean) {
@@ -84,29 +81,31 @@ if ($LASTEXITCODE -ne 0) { throw "SDK simulation firmware build failed." }
     "FIRMWARE_BYTES_HEX=$flashBuildDir/firmware_bytes.hex"
 if ($LASTEXITCODE -ne 0) { throw "SDK flash firmware build failed." }
 
-# A DAP reset starts in FPGA RAM at address zero. Replace the power-up RAM
-# image with the tiny vector table that enables ICache and branches to the
-# programmed flash image, matching the working Tang-20K boot flow.
-$bootScript = "mkdir -p '$bootBuildDir' && " +
+# Compile the reset/ICache/jump handler into the fixed-size initialization file
+# for the writable 4 KiB boot RAM and keep a binary image for DAP updates. The
+# application image is copied separately for Flash programming.
+$buildBootAndImage = "mkdir -p '$bootBuildDir' '$repoWsl/synth/z7020/impl' && " +
     "arm-none-eabi-gcc -mcpu=cortex-m3 -mthumb -nostdlib -nostartfiles " +
     "-T '$repoWsl/sdk/linker/m3e_boot.ld' " +
     "'$repoWsl/examples/flash_boot/boot.S' " +
     "-o '$bootBuildDir/boot.elf' && " +
     "arm-none-eabi-objcopy -O binary " +
     "'$bootBuildDir/boot.elf' '$bootBuildDir/boot.bin' && " +
-    "cp '$flashBuildDir/firmware.bin' '$flashImage' && " +
-    "python3 '$repoWsl/sdk/tools/bin_to_hex.py' " +
-    "'$bootBuildDir/boot.bin' '$bootWordImage' '$firmwareBytesHex' && " +
-    "cp '$bootWordImage' '$bootWordImageCopy'"
+    "python3 '$repoWsl/sdk/tools/bin_to_init_hex.py' " +
+    "'$bootBuildDir/boot.bin' '$bootloaderMem' --words 1024 --fill 1 && " +
+    "cp '$bootBuildDir/boot.bin' '$repoWsl/synth/z7020/impl/bootloader.bin' && " +
+    "cp '$flashBuildDir/firmware.bin' '$flashImage'"
 
-& wsl.exe -d $Distro -- bash -lc $bootScript
-if ($LASTEXITCODE -ne 0) { throw "Flash boot image build failed." }
+& wsl.exe -d $Distro -- bash -lc $buildBootAndImage
+if ($LASTEXITCODE -ne 0) { throw "Boot RAM and flash image build failed." }
 
-if (-not (Test-Path -LiteralPath $bootWordImageNative -PathType Leaf)) {
-    throw "The generated FPGA boot image was not found."
+$flashImageNative = Join-Path $sourceDir "impl\w25q64.bin"
+if (-not (Test-Path -LiteralPath $flashImageNative -PathType Leaf)) {
+    throw "The generated flash image was not found."
 }
 
-Write-Output "Built RAM simulation image, W25Q64 application, and boot stub."
+Write-Output "Built bootloader images and W25Q64 application."
 Write-Output "Application: $AppDir"
-Write-Output "FPGA RAM boot image: synth/z7020/src/firmware.mem"
+Write-Output "Boot RAM init data: synth/z7020/src/bootloader.mem"
+Write-Output "DAP bootloader image: synth/z7020/impl/bootloader.bin"
 Write-Output "DAP flash image: synth/z7020/impl/w25q64.bin"
